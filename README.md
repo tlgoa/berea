@@ -6,6 +6,8 @@ Two panes, zero bloat, runs smoothly in any terminal (`xterm`, `kitty`, `alacrit
 - **Left:** Scripture (`LSB`) with section headings, footnotes, word-by-word **Hebrew (`TAHOT`) / Greek (`TAGNT`)** lexicon & morphology (**BDB / Abbott-Smith**), and **OpenBible** cross-references.
 - **Right:** Encrypted study notes with soft-wrapping, Undo/Redo, English + theological Tab completion, overlapping passage links, optional TR↔EN dictionary, and `$EDITOR` integration.
 
+![Berea terminal Bible study workspace](docs/screenshot.png)
+
 ## Features
 
 - **Encrypted personal vault (`AES-256-GCM` + `Scrypt`):** Notes live only in an in-memory SQLite database (`:memory:`) while unlocked. Atomic `0600` writes with 1-generation `.bak` rotation, RAM key zeroing, `RLIMIT_CORE=0`, and optional auto-lock (`OFF` by default so reading is never interrupted).
