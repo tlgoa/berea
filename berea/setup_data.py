@@ -1,0 +1,509 @@
+import html
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import urllib.request
+import zipfile
+from typing import Dict, List, Optional, Tuple
+
+from .books import USFM_TO_ID, format_range, make_bcv, resolve_book
+
+def _default_berea_dir() -> str:
+    env_dir = os.environ.get("BEREA_DATA_DIR")
+    if env_dir:
+        return os.path.expanduser(env_dir)
+    xdg = os.environ.get("XDG_DATA_HOME")
+    if xdg:
+        return os.path.join(os.path.expanduser(xdg), "berea")
+    return os.path.expanduser("~/.local/share/berea")
+
+
+BEREA_DIR = _default_berea_dir()
+RAW_DIR = os.path.join(BEREA_DIR, "raw")
+SCHOLAR_DB = os.path.join(BEREA_DIR, "scholar.db")
+SOLACE_LSB = os.path.expanduser("~/.local/share/solace/lsb.json")
+LOCAL_LSB = os.path.join(BEREA_DIR, "lsb.json")
+
+
+def _download(url: str, dest: str) -> bool:
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    if shutil.which("curl"):
+        res = subprocess.run(
+            ["curl", "-fSL", "--retry", "2", "-A", "berea-setup/1.0", url, "-o", dest],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        return res.returncode == 0
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "berea-setup/1.0"})
+        with urllib.request.urlopen(req, timeout=60) as resp, open(dest, "wb") as out:
+            shutil.copyfileobj(resp, out)
+        return True
+    except Exception:
+        return False
+
+
+def _fetch_json(url: str):
+    if shutil.which("curl"):
+        res = subprocess.run(
+            ["curl", "-fsSL", "-A", "berea-setup/1.0", url],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        if res.returncode == 0:
+            return json.loads(res.stdout.decode("utf-8"))
+        return None
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "berea-setup/1.0"})
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return None
+
+
+def _ensure_lsb() -> str:
+    if os.path.isfile(LOCAL_LSB):
+        return LOCAL_LSB
+    if os.path.isfile(SOLACE_LSB):
+        return SOLACE_LSB
+    print("-> Downloading Legacy Standard Bible (LSB)...")
+    zip_p = os.path.join(RAW_DIR, "LSB.zip")
+    if _download("https://bolls.life/static/translations/LSB.zip", zip_p):
+        with zipfile.ZipFile(zip_p) as z:
+            name = [n for n in z.namelist() if n.endswith(".json")][0]
+            with open(LOCAL_LSB, "wb") as out:
+                out.write(z.read(name))
+        return LOCAL_LSB
+    raise RuntimeError("Failed to obtain LSB.json")
+
+
+def _load_lsb_into_db(conn: sqlite3.Connection, lsb_path: str) -> Tuple[int, int]:
+    with open(lsb_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    verse_rows: List[Tuple[int, int, int, int, str]] = []
+    heading_rows: List[Tuple[int, str]] = []
+
+    for item in data:
+        b = int(item.get("book", 0))
+        c = int(item.get("chapter", 0))
+        v = int(item.get("verse", 0))
+        if not (b and c and v):
+            continue
+        bcv = make_bcv(b, c, v)
+        raw = str(item.get("text", ""))
+
+        # Extract authentic LSB section headings <b>...</b><br/>
+        headings_found = re.findall(r"<b>(.*?)</b>", raw, flags=re.S)
+        if headings_found:
+            clean_h = " — ".join(
+                re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", h))).strip()
+                for h in headings_found
+                if h.strip()
+            )
+            if clean_h:
+                heading_rows.append((bcv, clean_h))
+
+        body = re.sub(r"<b>.*?</b>\s*(?:<br\s*/?>)*", "", raw, flags=re.S)
+        body = re.sub(r"<sup[^>]*>.*?</sup>", "", body, flags=re.S)
+        body = re.sub(r"<br\s*/?>", " ", body)
+        body = re.sub(r"<[^>]+>", "", body)
+        body = html.unescape(body)
+        body = re.sub(r"\s+", " ", body).strip()
+        # Clean orphaned spaces left before punctuation when Bolls stripped footnote markers
+        body = re.sub(r"\s+([,;:.!?])", r"\1", body)
+        if body:
+            verse_rows.append((bcv, b, c, v, body))
+
+    conn.executemany(
+        "INSERT OR REPLACE INTO verses (bcv, book, chapter, verse, text) VALUES (?, ?, ?, ?, ?)",
+        verse_rows,
+    )
+    conn.executemany(
+        "INSERT OR REPLACE INTO headings (bcv, title) VALUES (?, ?)",
+        heading_rows,
+    )
+    conn.commit()
+    return len(verse_rows), len(heading_rows)
+
+
+def _clean_usfm_footnote(raw: str) -> str:
+    txt = re.sub(r"\\fr\s+[^\\]+", "", raw)
+    txt = re.sub(r"\\(?:fqa|ft|fq|fv|fk|fl|fp|xt|ior)\s*", "", txt)
+    txt = re.sub(r"\\\+?[a-z]+\d*\*?", "", txt)
+    txt = re.sub(r"\|[A-Z0-9]{2,4}\s+\d+[:\d\-]*", "", txt)
+    txt = re.sub(r"\s+", " ", txt).strip()
+    return re.sub(r"\s+([,;:.!?])", r"\1", txt)
+
+
+def _import_bsb_usfm(conn: sqlite3.Connection) -> Tuple[int, int]:
+    zip_p = os.path.join(RAW_DIR, "bsb_usfm.zip")
+    if not os.path.isfile(zip_p):
+        print("-> Downloading scholarly footnotes & headings (BSB Public Domain USFM)...")
+        if not _download("https://bereanbible.com/bsb_usfm.zip", zip_p):
+            print("   Warning: could not download bsb_usfm.zip; skipping footnotes.")
+            return 0, 0
+
+    headings: List[Tuple[int, str]] = []
+    footnotes: List[Tuple[int, str]] = []
+    token_re = re.compile(r"\\(id|c|s\d?|ms\d?|mr|v)\s+([^\n\\]+)?")
+
+    with zipfile.ZipFile(zip_p) as z:
+        for name in sorted(z.namelist()):
+            if not name.lower().endswith((".usfm", ".sfm")):
+                continue
+            text = z.read(name).decode("utf-8-sig", errors="replace").replace("\r\n", "\n")
+
+            m_id = re.search(r"\\id\s+([A-Z0-9]{3})", text)
+            if not m_id:
+                continue
+            book_id = USFM_TO_ID.get(m_id.group(1).upper())
+            if not book_id:
+                continue
+
+            # Split sequentially on \c, \s*, \ms*, \mr, and \v markers across the entire book
+            parts = re.split(r"(\\(?:c|s\d?|ms\d?|mr|v)\s+)", text)
+            chap = 0
+            pending_heading: List[str] = []
+
+            i = 1
+            while i < len(parts) - 1:
+                tag = parts[i].strip()
+                content = parts[i + 1]
+                i += 2
+
+                if tag == "\\c":
+                    c_tok = content.strip().split()[0] if content.strip() else ""
+                    if c_tok.isdigit():
+                        chap = int(c_tok)
+                elif tag.startswith(("\\s", "\\ms", "\\mr")):
+                    first_line = content.splitlines()[0].strip() if content.strip() else ""
+                    htxt = re.sub(r"\\[a-z]+\d*\*?", "", first_line).strip()
+                    if htxt:
+                        pending_heading.append(htxt)
+                elif tag == "\\v" and chap > 0:
+                    m_v = re.match(r"^(\d+)(?:-\d+)?\s*(.*)$", content, flags=re.S)
+                    if not m_v:
+                        continue
+                    verse = int(m_v.group(1))
+                    v_body = m_v.group(2)
+                    bcv = make_bcv(book_id, chap, verse)
+                    if pending_heading:
+                        headings.append((bcv, " — ".join(pending_heading)))
+                        pending_heading.clear()
+                    for fn in re.findall(r"\\f\s+\S+\s+(.*?)\\f\*", v_body, flags=re.S):
+                        clean_fn = _clean_usfm_footnote(fn)
+                        if clean_fn:
+                            footnotes.append((bcv, clean_fn))
+
+    # Preserve authentic LSB headings first; only fill missing headings from BSB
+    conn.executemany(
+        "INSERT OR IGNORE INTO headings (bcv, title) VALUES (?, ?)", headings
+    )
+    conn.executemany(
+        "INSERT INTO footnotes (bcv, note) VALUES (?, ?)", footnotes
+    )
+    conn.commit()
+    return len(headings), len(footnotes)
+
+
+def _download_stepbible_files() -> Tuple[List[str], List[str]]:
+    step_dir = os.path.join(RAW_DIR, "stepbible")
+    os.makedirs(step_dir, exist_ok=True)
+    word_files: List[str] = []
+    lex_files: List[str] = []
+
+    # Check already-downloaded files first
+    for fn in sorted(os.listdir(step_dir)):
+        full = os.path.join(step_dir, fn)
+        if fn.startswith(("TAGNT ", "TAHOT ")) and fn.endswith(".txt"):
+            word_files.append(full)
+        elif fn.startswith(("TBESG ", "TBESH ")) and fn.endswith(".txt"):
+            lex_files.append(full)
+
+    if len(word_files) >= 6 and len(lex_files) >= 2:
+        return word_files, lex_files
+
+    master_zip = os.path.join(RAW_DIR, "stepbible_master.zip")
+    if not os.path.isfile(master_zip):
+        print("-> Downloading STEPBible-Data archive (TAHOT + TAGNT + BDB/AS)...")
+        _download(
+            "https://github.com/STEPBible/STEPBible-Data/archive/refs/heads/master.zip",
+            master_zip,
+        )
+    if os.path.isfile(master_zip):
+        with zipfile.ZipFile(master_zip) as z:
+            for zname in sorted(z.namelist()):
+                bname = os.path.basename(zname)
+                if not bname.endswith(".txt"):
+                    continue
+                if bname.startswith(("TAGNT ", "TAHOT ", "TBESG ", "TBESH ")):
+                    dest = os.path.join(step_dir, bname)
+                    if not os.path.isfile(dest):
+                        with open(dest, "wb") as out:
+                            out.write(z.read(zname))
+                    if bname.startswith(("TAGNT ", "TAHOT ")) and dest not in word_files:
+                        word_files.append(dest)
+                    elif bname.startswith(("TBESG ", "TBESH ")) and dest not in lex_files:
+                        lex_files.append(dest)
+
+    return sorted(word_files), sorted(lex_files)
+
+
+def _parse_step_ref(ref_field: str) -> Optional[Tuple[int, Optional[int]]]:
+    # Supports both 'Gen.1.1#01=L' and '41_Mat.001.001'
+    m = re.match(r"^(?:\d+_)?([1-3]?[A-Za-z]+)\.(\d+)\.(\d+)(?:#(\d+))?", ref_field.strip())
+    if not m:
+        return None
+    b_tok, c_s, v_s, p_s = m.groups()
+    bid = resolve_book(b_tok)
+    if not bid:
+        return None
+    pos = int(p_s) if p_s else None
+    return make_bcv(bid, int(c_s), int(v_s)), pos
+
+
+def _import_stepbible(conn: sqlite3.Connection) -> Tuple[int, int]:
+    word_files, lex_files = _download_stepbible_files()
+    lex_count = 0
+    word_count = 0
+
+    lex_rows: List[Tuple[str, str, str, str, str, str, str]] = []
+    for path in lex_files:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if not line or line[0] in ("#", "$", "\t"):
+                    continue
+                parts = line.rstrip("\r\n").split("\t")
+                if len(parts) < 7:
+                    continue
+                estr = parts[0].strip().upper()
+                if not re.match(r"^[GH]\d+", estr):
+                    continue
+                base_str = re.sub(r"[A-Z]+$", "", estr)
+                lemma = parts[3].strip()
+                translit = parts[4].strip()
+                pos = parts[5].strip()
+                gloss = parts[6].strip()
+                raw_def = parts[7].strip() if len(parts) > 7 else gloss
+                clean_def = html.unescape(re.sub(r"<[^>]+>", " ", raw_def))
+                clean_def = re.sub(r"\s+", " ", clean_def).strip() or gloss
+                lex_rows.append((estr, base_str, lemma, translit, pos, gloss, clean_def))
+    if lex_rows:
+        conn.executemany(
+            "INSERT OR REPLACE INTO lexicon (strongs, base_strongs, lemma, translit, pos, gloss, definition) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            lex_rows,
+        )
+        conn.commit()
+        lex_count = len(lex_rows)
+
+    for path in word_files:
+        is_tagnt = os.path.basename(path).startswith("TAGNT")
+        batch: List[Tuple[int, int, str, str, str, str, str, str, str]] = []
+        last_bcv = -1
+        seq_pos = 0
+
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if not line or line[0] in ("#", "$", "\t"):
+                    continue
+                parts = line.rstrip("\r\n").split("\t")
+                if len(parts) < 5:
+                    continue
+                parsed_ref = _parse_step_ref(parts[0])
+                if not parsed_ref:
+                    continue
+                bcv, explicit_pos = parsed_ref
+                if bcv != last_bcv:
+                    last_bcv = bcv
+                    seq_pos = 1
+                else:
+                    seq_pos += 1
+                pos = explicit_pos if explicit_pos is not None else seq_pos
+
+                if is_tagnt:
+                    # Modern TAGNT: 0:Ref, 1:Editions, 2:Greek, 3:English Translation, 4:Strongs, 5:Grammar, 6:Lemma, 7:Gloss
+                    if len(parts) >= 8 and re.match(r"^[G]\d+", parts[4].strip().upper()):
+                        surface = parts[2].strip()
+                        eng_ctx = parts[3].strip()
+                        strongs = parts[4].strip().upper()
+                        morph = parts[5].strip()
+                        lemma = parts[6].strip()
+                        gloss = parts[7].strip() or eng_ctx
+                        translit = ""
+                    else:
+                        # Older TAGNT fallback
+                        w_raw = parts[1].strip()
+                        m_wt = re.match(r"^(.+?)\s*\(([^)]+)\)\s*$", w_raw)
+                        surface, translit = (
+                            (m_wt.group(1).strip(), m_wt.group(2).strip())
+                            if m_wt
+                            else (w_raw, "")
+                        )
+                        eng_ctx = parts[2].strip()
+                        gloss = eng_ctx
+                        sg = parts[3].strip()
+                        strongs, morph = (sg.split("=", 1) + [""])[:2]
+                        strongs = strongs.split("+")[0].strip().upper()
+                        lemma = parts[4].split("=", 1)[0].strip()
+                else:
+                    # TAHOT: 0:Ref, 1:Hebrew, 2:Translit, 3:English gloss, 4:dStrong, 5:Grammar
+                    surface = parts[1].replace("/", "").strip()
+                    translit = parts[2].replace(".", "").strip()
+                    eng_ctx = parts[3].replace("/", " ").strip()
+                    gloss = eng_ctx
+                    dstrong = parts[4].strip()
+                    m_brace = re.search(r"\{(H\d+[A-Za-z]?)\}", dstrong)
+                    if m_brace:
+                        strongs = m_brace.group(1).upper()
+                    else:
+                        m_any = re.search(r"(H\d+[A-Za-z]?)", dstrong)
+                        strongs = m_any.group(1).upper() if m_any else ""
+                    morph = parts[5].strip() if len(parts) > 5 else ""
+                    lemma = surface
+
+                if surface:
+                    batch.append(
+                        (bcv, pos, surface, translit, gloss, eng_ctx, strongs, morph, lemma)
+                    )
+                if len(batch) >= 25000:
+                    conn.executemany(
+                        "INSERT INTO words (bcv, pos, surface, translit, gloss, eng_ctx, strongs, morph, lemma) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        batch,
+                    )
+                    word_count += len(batch)
+                    batch.clear()
+        if batch:
+            conn.executemany(
+                "INSERT INTO words (bcv, pos, surface, translit, gloss, eng_ctx, strongs, morph, lemma) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                batch,
+            )
+            word_count += len(batch)
+        conn.commit()
+    return lex_count, word_count
+
+
+def _parse_openbible_ref(token: str) -> Optional[int]:
+    m = re.match(r"^([1-3]?[A-Za-z]+)\.(\d+)\.(\d+)$", token.strip())
+    if not m:
+        return None
+    bid = resolve_book(m.group(1))
+    if not bid:
+        return None
+    return make_bcv(bid, int(m.group(2)), int(m.group(3)))
+
+
+def _import_openbible_xrefs(conn: sqlite3.Connection) -> int:
+    zip_p = os.path.join(RAW_DIR, "cross-references.zip")
+    if not os.path.isfile(zip_p):
+        print("-> Downloading OpenBible Cross-References (~345k links)...")
+        if not _download("https://a.openbible.info/data/cross-references.zip", zip_p):
+            return 0
+
+    total = 0
+    batch: List[Tuple[int, int, int, str, int]] = []
+    with zipfile.ZipFile(zip_p) as z:
+        txt_name = [n for n in z.namelist() if n.endswith(".txt")][0]
+        with z.open(txt_name, "r") as f:
+            for raw_line in f:
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line or line.startswith("#") or line.startswith("From Verse"):
+                    continue
+                parts = line.split("\t")
+                if len(parts) < 3:
+                    continue
+                from_bcv = _parse_openbible_ref(parts[0])
+                if not from_bcv:
+                    continue
+                try:
+                    votes = int(parts[2])
+                except ValueError:
+                    votes = 0
+                if votes < 1:
+                    continue
+                to_str = parts[1].strip()
+                if "-" in to_str:
+                    p1, p2 = to_str.split("-", 1)
+                    s_bcv = _parse_openbible_ref(p1)
+                    e_bcv = _parse_openbible_ref(p2)
+                    if not s_bcv or not e_bcv:
+                        continue
+                else:
+                    s_bcv = _parse_openbible_ref(to_str)
+                    if not s_bcv:
+                        continue
+                    e_bcv = s_bcv
+                label = format_range(s_bcv, e_bcv, short=True)
+                batch.append((from_bcv, s_bcv, e_bcv, label, votes))
+                if len(batch) >= 25000:
+                    conn.executemany(
+                        "INSERT INTO xrefs (from_bcv, to_start_bcv, to_end_bcv, to_label, votes) VALUES (?, ?, ?, ?, ?)",
+                        batch,
+                    )
+                    total += len(batch)
+                    batch.clear()
+    if batch:
+        conn.executemany(
+            "INSERT INTO xrefs (from_bcv, to_start_bcv, to_end_bcv, to_label, votes) VALUES (?, ?, ?, ?, ?)",
+            batch,
+        )
+        total += len(batch)
+    conn.commit()
+    return total
+
+
+def build_scholar_db() -> None:
+    os.makedirs(BEREA_DIR, mode=0o700, exist_ok=True)
+    os.makedirs(RAW_DIR, mode=0o700, exist_ok=True)
+    tmp_db = SCHOLAR_DB + ".tmp"
+    if os.path.exists(tmp_db):
+        os.unlink(tmp_db)
+
+    conn = sqlite3.connect(tmp_db)
+    conn.execute("PRAGMA journal_mode=OFF")
+    conn.execute("PRAGMA synchronous=OFF")
+    conn.executescript(
+        """
+        CREATE TABLE verses (bcv INTEGER PRIMARY KEY, book INTEGER, chapter INTEGER, verse INTEGER, text TEXT);
+        CREATE TABLE headings (bcv INTEGER PRIMARY KEY, title TEXT);
+        CREATE TABLE footnotes (id INTEGER PRIMARY KEY AUTOINCREMENT, bcv INTEGER, note TEXT);
+        CREATE TABLE words (id INTEGER PRIMARY KEY AUTOINCREMENT, bcv INTEGER, pos INTEGER, surface TEXT, translit TEXT, gloss TEXT, eng_ctx TEXT, strongs TEXT, morph TEXT, lemma TEXT);
+        CREATE TABLE lexicon (strongs TEXT PRIMARY KEY, base_strongs TEXT, lemma TEXT, translit TEXT, pos TEXT, gloss TEXT, definition TEXT);
+        CREATE TABLE xrefs (id INTEGER PRIMARY KEY AUTOINCREMENT, from_bcv INTEGER, to_start_bcv INTEGER, to_end_bcv INTEGER, to_label TEXT, votes INTEGER);
+        """
+    )
+
+    lsb_path = _ensure_lsb()
+    print(f"-> Importing LSB text & headings from {lsb_path}...")
+    v_cnt, lsb_h_cnt = _load_lsb_into_db(conn, lsb_path)
+    print(f"   Loaded {v_cnt:,} LSB verses and {lsb_h_cnt:,} LSB section headings.")
+
+    bsb_h_cnt, fn_cnt = _import_bsb_usfm(conn)
+    print(f"   Loaded {fn_cnt:,} scholarly footnotes (and {bsb_h_cnt:,} supplemental headings).")
+
+    lex_cnt, w_cnt = _import_stepbible(conn)
+    print(f"   Loaded {lex_cnt:,} BDB/Abbott-Smith lexicon entries and {w_cnt:,} Hebrew/Greek words.")
+
+    x_cnt = _import_openbible_xrefs(conn)
+    print(f"   Loaded {x_cnt:,} ranked OpenBible cross-references.")
+
+    print("-> Building SQLite indexes...")
+    conn.executescript(
+        """
+        CREATE INDEX idx_footnotes_bcv ON footnotes(bcv);
+        CREATE INDEX idx_words_bcv ON words(bcv);
+        CREATE INDEX idx_words_strongs ON words(strongs);
+        CREATE INDEX idx_lex_base ON lexicon(base_strongs);
+        CREATE INDEX idx_xrefs_from ON xrefs(from_bcv, votes DESC);
+        """
+    )
+    conn.commit()
+    conn.close()
+    os.replace(tmp_db, SCHOLAR_DB)
+    print(f"\nDone! Reference database ready at {SCHOLAR_DB}")
+
+
+if __name__ == "__main__":
+    build_scholar_db()

@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.patchtmp
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+
+# Personal vaults, exports & offline data (NEVER commit)
+vault.enc
+vault.enc.*
+*.enc
+scholar.db
+scholar.db.*
+raw/
+berea_export_*.md
+lsb.json
+tr_en_wiktionary.tsv
+
+# Backups & OS/editor noise
+*.bak
+*.swp
+*~
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,20 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependency
+        run: python3 -m pip install cryptography
+      - name: Syntax check
+        run: python3 -m compileall -q berea tests
+      - name: Run smoke tests
+        run: python3 tests/smoke_test.py
