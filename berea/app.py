@@ -116,6 +116,8 @@ class BereaApp:
         self.footnotes: Dict[int, List[str]] = {}
         self.selected_verse_idx: int = 0
         self.scripture_scroll: int = 0
+        self._manual_scroll: bool = False
+        self._last_scripture_max_scroll: int = 0
         self.annotated_bcvs: Dict[int, int] = {}
 
         # Toggles on left pane
@@ -360,6 +362,8 @@ class BereaApp:
         self.headings = self.scholar.get_headings(self.start_bcv, self.end_bcv)
         self.footnotes = self.scholar.get_footnotes(self.start_bcv, self.end_bcv)
         self.scripture_scroll = 0
+        self._manual_scroll = False
+        self._last_scripture_max_scroll = 0
         self.selected_verse_idx = 0
         self.selected_word_idx = -1
         if focus_bcv and self.verses:
@@ -847,6 +851,7 @@ class BereaApp:
         # Display rows: (verse_idx_or_-1, prefix_str, line_text, full_text, slice_s, slice_e, attr, word_span_or_None)
         disp_rows = []
         verse_start_row: Dict[int, int] = {}
+        verse_end_row: Dict[int, int] = {}
         active_footnotes: List[Tuple[str, str]] = []
         fn_counter = 0
 
@@ -879,7 +884,9 @@ class BereaApp:
                     disp_rows.append((-1, "", para[sl_s:sl_e], para, sl_s, sl_e, self.c_normal, None))
                 if s_idx + 1 < len(sections):
                     disp_rows.append((-1, "", "", "", 0, 0, self.c_normal, None))
-            self.scripture_scroll = min(self.scripture_scroll, max(0, len(disp_rows) - text_h))
+            max_scroll = max(0, len(disp_rows) - text_h)
+            self._last_scripture_max_scroll = max_scroll
+            self.scripture_scroll = max(0, min(self.scripture_scroll, max_scroll))
         else:
             # Uniform gutter width so chapter:verse and verse numbers align cleanly
             max_lbl_w = 2
@@ -950,11 +957,21 @@ class BereaApp:
                             (-1, fn_indent if fi == 0 else fn_indent + " " * (len(tag) + 1), fl, "", 0, 0, self.c_muted, None)
                         )
 
-            sel_row = verse_start_row.get(self.selected_verse_idx, 0)
-            if sel_row < self.scripture_scroll:
-                self.scripture_scroll = max(0, sel_row - 1)
-            elif sel_row >= self.scripture_scroll + text_h - 1:
-                self.scripture_scroll = max(0, sel_row - text_h + 3)
+                verse_end_row[idx] = max(verse_start_row[idx], len(disp_rows) - 1)
+
+            max_scroll = max(0, len(disp_rows) - text_h)
+            self._last_scripture_max_scroll = max_scroll
+            if not self._manual_scroll:
+                sel_start = verse_start_row.get(self.selected_verse_idx, 0)
+                sel_end = verse_end_row.get(self.selected_verse_idx, sel_start)
+                if sel_start < self.scripture_scroll:
+                    self.scripture_scroll = max(0, sel_start - 1)
+                elif sel_end >= self.scripture_scroll + text_h:
+                    if (sel_end - sel_start + 1) <= text_h:
+                        self.scripture_scroll = sel_end - text_h + 1
+                    else:
+                        self.scripture_scroll = sel_start
+            self.scripture_scroll = max(0, min(self.scripture_scroll, max_scroll))
 
         for r_i in range(text_h):
             d_idx = self.scripture_scroll + r_i
@@ -1412,6 +1429,7 @@ class BereaApp:
                     self.selected_word_idx = 0
             else:
                 self.selected_word_idx = nxt
+        self._manual_scroll = False
         self._sync_orig_word_to_english()
 
     def _handle_scripture_key(self, ch) -> None:
@@ -1443,15 +1461,19 @@ class BereaApp:
             self._load_passage(sb, eb)
         elif ch in (curses.KEY_UP, "k"):
             if self.hide_verse_nums:
+                self._manual_scroll = True
                 self.scripture_scroll = max(0, self.scripture_scroll - 1)
             elif self.selected_verse_idx > 0:
+                self._manual_scroll = False
                 self.selected_verse_idx -= 1
                 self.selected_word_idx = -1
                 self._refresh_drawer_data()
         elif ch in (curses.KEY_DOWN, "j"):
             if self.hide_verse_nums:
-                self.scripture_scroll += 1
+                self._manual_scroll = True
+                self.scripture_scroll = min(self._last_scripture_max_scroll, self.scripture_scroll + 1)
             elif self.selected_verse_idx + 1 < len(self.verses):
+                self._manual_scroll = False
                 self.selected_verse_idx += 1
                 self.selected_word_idx = -1
                 self._refresh_drawer_data()
@@ -1459,6 +1481,7 @@ class BereaApp:
             self.hide_verse_nums = not self.hide_verse_nums
             self.selected_word_idx = -1
             self.scripture_scroll = 0
+            self._manual_scroll = False
             self._set_toast("normal reading view (numbers hidden)" if self.hide_verse_nums else "study view (verse numbers shown)", 1.8)
         elif ch == "h":
             self.show_headings = not self.show_headings
@@ -1496,13 +1519,15 @@ class BereaApp:
             elif self.drawer_mode == "XREF" and self.drawer_xrefs:
                 self.drawer_xref_idx = min(len(self.drawer_xrefs) - 1, self.drawer_xref_idx + 1)
             else:
-                self.scripture_scroll += 5
+                self._manual_scroll = True
+                self.scripture_scroll = min(self._last_scripture_max_scroll, self.scripture_scroll + 5)
         elif ch in ("K", curses.KEY_PPAGE):
             if self.drawer_mode == "LEXICON":
                 self.drawer_scroll = max(0, self.drawer_scroll - 2)
             elif self.drawer_mode == "XREF" and self.drawer_xrefs:
                 self.drawer_xref_idx = max(0, self.drawer_xref_idx - 1)
             else:
+                self._manual_scroll = True
                 self.scripture_scroll = max(0, self.scripture_scroll - 5)
         elif ch in (curses.KEY_ENTER, "\n", "\r"):
             if self.drawer_mode == "XREF" and self.drawer_xrefs:

@@ -113,6 +113,18 @@ def test_editor_and_ui_helpers():
 
 def test_scholar_helpers():
     assert greek_to_translit("λόγος") == "logos"
+    assert greek_to_translit("αὐτοῦ,") == "autou"
+    assert expand_morphology("P-GSM") == "Personal Pronoun · Genitive Singular Masculine"
+    assert expand_morphology("P-1NS") == "Personal Pronoun · 1p Nominative Singular"
+    assert expand_morphology("PREP") == "Preposition"
+    assert expand_morphology("CONJ") == "Conjunction"
+    assert expand_morphology("ADV") == "Adverb"
+    assert expand_morphology("PRT-N") == "Particle (Negative)"
+    assert expand_morphology("D-NSM") == "Demonstrative Pronoun · Nominative Singular Masculine"
+    assert expand_morphology("C-GPM") == "Reciprocal Pronoun · Genitive Plural Masculine"
+    assert expand_morphology("F-3GSM") == "Reflexive Pronoun · 3p Genitive Singular Masculine"
+    assert expand_morphology("S-1SNSM") == "Possessive Pronoun · 1p Sg Nominative Singular Masculine"
+    assert expand_morphology("V-2AAI-3S") == "Verb · 2nd Aorist Active Indicative · 3p Singular"
     assert "Verb" in expand_morphology("V-PAI-3S")
     assert "Noun" in expand_morphology("HNcmsa")
     words = [

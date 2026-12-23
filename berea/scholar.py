@@ -26,9 +26,40 @@ LSB_FALLBACK_PATHS = (
 )
 
 _G_POS = {
-    "N": "Noun", "V": "Verb", "A": "Adjective", "R": "Pronoun",
-    "D": "Adverb", "P": "Preposition", "C": "Conjunction", "T": "Article",
-    "X": "Particle", "I": "Interjection", "M": "Indeclinable Numeral",
+    "N": "Noun",
+    "V": "Verb",
+    "A": "Adjective",
+    "T": "Article",
+    "P": "Personal Pronoun",
+    "R": "Relative Pronoun",
+    "D": "Demonstrative Pronoun",
+    "C": "Reciprocal Pronoun",
+    "K": "Correlative Pronoun",
+    "I": "Interrogative Pronoun",
+    "X": "Indefinite Pronoun",
+    "Q": "Correlative/Interrogative Pronoun",
+    "F": "Reflexive Pronoun",
+    "S": "Possessive Pronoun",
+}
+_G_STANDALONE = {
+    "ADV": "Adverb",
+    "ADV-I": "Interrogative Adverb",
+    "ADV-K": "Correlative Adverb",
+    "ADV-N": "Negative Adverb",
+    "ADV-C": "Comparative Adverb",
+    "ADV-S": "Superlative Adverb",
+    "CONJ": "Conjunction",
+    "COND": "Conditional Particle",
+    "PREP": "Preposition",
+    "PRT": "Particle",
+    "PRT-N": "Particle (Negative)",
+    "INJ": "Interjection",
+    "HEB": "Hebrew Indeclinable",
+    "ARAM": "Aramaic Indeclinable",
+    "N-PRI": "Proper Noun (Indeclinable)",
+    "A-NUI": "Numeral (Indeclinable)",
+    "N-LI": "Letter (Indeclinable)",
+    "N-OI": "Foreign Noun (Indeclinable)",
 }
 _G_CASE = {"N": "Nominative", "G": "Genitive", "D": "Dative", "A": "Accusative", "V": "Vocative"}
 _G_NUM = {"S": "Singular", "P": "Plural"}
@@ -48,7 +79,10 @@ _GR_MAP = {
 def greek_to_translit(text: str) -> str:
     if not text:
         return ""
-    nfd = unicodedata.normalize("NFD", text)
+    cleaned = text.strip().strip("[]()\"'«„»”,.;:··!?")
+    if not cleaned:
+        return ""
+    nfd = unicodedata.normalize("NFD", cleaned)
     rough = "\u0314" in nfd
     base = "".join(ch for ch in nfd if not unicodedata.combining(ch))
     out: List[str] = []
@@ -81,20 +115,29 @@ def expand_morphology(code: str) -> str:
     if not code:
         return ""
     c = code.strip()
-    if "-" in c and c[0] in _G_POS:
-        parts = c.split("-")
-        pos = _G_POS.get(parts[0], parts[0])
+    cu = c.upper()
+    if cu in _G_STANDALONE:
+        return _G_STANDALONE[cu]
+    if "-" in cu and cu.split("-", 1)[0] in _G_POS:
+        parts = cu.split("-")
+        tag = parts[0]
+        pos = _G_POS[tag]
         rest = parts[1:]
         desc = [pos]
-        if parts[0] == "V" and rest:
+        if tag == "V" and rest:
             tvm = rest[0]
+            t_prefix = ""
+            if tvm.startswith("2") and len(tvm) >= 4:
+                t_prefix = "2nd "
+                tvm = tvm[1:]
             if len(tvm) >= 3:
+                t_lbl = _G_TENSE.get(tvm[0], tvm[0])
                 desc.append(
                     " ".join(
                         filter(
                             None,
                             [
-                                _G_TENSE.get(tvm[0], tvm[0]),
+                                t_prefix + t_lbl,
                                 _G_VOICE.get(tvm[1], tvm[1]),
                                 _G_MOOD.get(tvm[2], tvm[2]),
                             ],
@@ -105,20 +148,39 @@ def expand_morphology(code: str) -> str:
                 pn = rest[1]
                 if len(pn) == 2 and pn[0] in "123":
                     desc.append(f"{pn[0]}p {_G_NUM.get(pn[1], pn[1])}")
-                elif len(pn) >= 3:
+                elif len(pn) >= 3 and pn[0] in _G_CASE:
                     desc.append(
                         f"{_G_CASE.get(pn[0], pn[0])} {_G_NUM.get(pn[1], pn[1])} {_G_GEN.get(pn[2], pn[2])}"
                     )
         elif rest:
             cng = rest[0]
-            if len(cng) == 3 and cng[0] in _G_CASE:
+            if tag == "S" and len(cng) == 5 and cng[0] in "123" and cng[1] in _G_NUM and cng[2] in _G_CASE:
+                p_num = "Sg" if cng[1] == "S" else "Pl"
                 desc.append(
-                    f"{_G_CASE.get(cng[0], cng[0])} {_G_NUM.get(cng[1], cng[1])} {_G_GEN.get(cng[2], cng[2])}"
+                    f"{cng[0]}p {p_num} {_G_CASE[cng[2]]} {_G_NUM.get(cng[3], cng[3])} {_G_GEN.get(cng[4], cng[4])}"
+                )
+            elif len(cng) == 4 and cng[0] in "123" and cng[1] in _G_CASE:
+                desc.append(
+                    f"{cng[0]}p {_G_CASE[cng[1]]} {_G_NUM.get(cng[2], cng[2])} {_G_GEN.get(cng[3], cng[3])}"
+                )
+            elif len(cng) == 3 and cng[0] in "123" and cng[1] in _G_CASE and cng[2] in _G_NUM:
+                desc.append(f"{cng[0]}p {_G_CASE[cng[1]]} {_G_NUM[cng[2]]}")
+            elif len(cng) == 3 and cng[0] in _G_CASE:
+                desc.append(
+                    f"{_G_CASE[cng[0]]} {_G_NUM.get(cng[1], cng[1])} {_G_GEN.get(cng[2], cng[2])}"
                 )
             elif len(cng) == 4 and cng[1] in _G_CASE:
                 desc.append(
-                    f"{_G_CASE.get(cng[1], cng[1])} {_G_NUM.get(cng[2], cng[2])} {_G_GEN.get(cng[3], cng[3])}"
+                    f"{_G_CASE[cng[1]]} {_G_NUM.get(cng[2], cng[2])} {_G_GEN.get(cng[3], cng[3])}"
                 )
+            elif cng == "NUI":
+                desc.append("Indeclinable Numeral")
+            elif cng == "PRI":
+                desc.append("Indeclinable Proper")
+            if len(rest) >= 2:
+                suf = {"C": "Comparative", "S": "Superlative", "ATT": "Attic", "I": "Interrogative", "K": "Crasis"}.get(rest[1])
+                if suf:
+                    desc.append(suf)
         return " · ".join(desc)
 
     if c.startswith("H"):
