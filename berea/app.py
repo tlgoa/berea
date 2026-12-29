@@ -594,9 +594,9 @@ class BereaApp:
                 lock_mins = max(0, int(self.session_auto_lock))
             else:
                 try:
-                    lock_mins = int(self.db.get_setting("auto_lock_minutes", "0"))
+                    lock_mins = int(self.db.get_setting("auto_lock_minutes", "180"))
                 except ValueError:
-                    lock_mins = 0
+                    lock_mins = 180
             if lock_mins > 0:
                 idle_s = now - self.last_activity
                 limit_s = lock_mins * 60
@@ -2395,7 +2395,7 @@ class BereaApp:
         sel = 0
 
         while True:
-            cur_lock = self.db.get_setting("auto_lock_minutes", "0")
+            cur_lock = self.db.get_setting("auto_lock_minutes", "180")
             lock_lbl = "OFF" if cur_lock in ("0", "") else f"{cur_lock}m"
             n_lsb = self.db.count_notes("LSB")
             n_tr = self.db.count_notes("TR")
@@ -2433,7 +2433,7 @@ class BereaApp:
                 if sel == 0:
                     self._change_passphrase_flow()
                 elif sel == 1:
-                    cur_v = self.db.get_setting("auto_lock_minutes", "0")
+                    cur_v = self.db.get_setting("auto_lock_minutes", "180")
                     val = self._prompt_input_modal(
                         "Auto-Lock Timeout (Optional)",
                         "Minutes of inactivity (0 = OFF / never lock while reading):",

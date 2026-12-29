@@ -35,7 +35,7 @@ def test_books():
 
 def test_db_overlaps_and_defaults():
     db = StudyDB()
-    assert db.get_setting("auto_lock_minutes") == "0"
+    assert db.get_setting("auto_lock_minutes") == "180"
     db.create_note("Ezekiel 1:1-14", 26001001, 26001014, title="First", body="alpha")
     db.create_note("Ezekiel 1:21-28", 26001021, 26001028, title="Tail", body="beta")
     db.create_note("Ezekiel 1:10-12", 26001010, 26001012, title="Faces", body="gamma")

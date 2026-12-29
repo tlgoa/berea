@@ -102,7 +102,7 @@ class StudyDB:
             )
             """
         )
-        cur.execute("INSERT OR IGNORE INTO settings(key, value) VALUES ('auto_lock_minutes', '0')")
+        cur.execute("INSERT OR IGNORE INTO settings(key, value) VALUES ('auto_lock_minutes', '180')")
         cur.execute("INSERT OR IGNORE INTO settings(key, value) VALUES ('last_start_bcv', '45008001')")
         cur.execute("INSERT OR IGNORE INTO settings(key, value) VALUES ('last_end_bcv', '45008011')")
         cur.execute("INSERT OR IGNORE INTO settings(key, value) VALUES ('last_ref', 'Romans 8:1-11')")
@@ -139,7 +139,7 @@ class StudyDB:
                 )
         for k, v in data.get("settings", {}).items():
             cur.execute("INSERT INTO settings(key, value) VALUES (?, ?)", (k, str(v)))
-        cur.execute("INSERT OR IGNORE INTO settings(key, value) VALUES ('auto_lock_minutes', '0')")
+        cur.execute("INSERT OR IGNORE INTO settings(key, value) VALUES ('auto_lock_minutes', '180')")
         self.conn.commit()
 
     def export_to_bytes(self) -> bytes:
