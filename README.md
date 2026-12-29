@@ -13,6 +13,7 @@ Two panes, zero bloat, runs smoothly in any terminal (`xterm`, `kitty`, `alacrit
 - **Encrypted personal vault (`AES-256-GCM` + `Scrypt`):** Notes live only in an in-memory SQLite database (`:memory:`) while unlocked. Atomic `0600` writes with 1-generation `.bak` rotation, RAM key zeroing, `RLIMIT_CORE=0`, and optional auto-lock (`OFF` by default so reading is never interrupted).
 - **Smart overlapping passage notes:** Write notes on `Ezekiel 1:1-14`, later open `Ezekiel 1:7-21` — shared verses show a subtle `·` margin marker, linked notes rank intelligently (`exact → inside → covers → largest partial overlap`) with a clear origin badge (`↳ Ezekiel 1:1-14 (shared: Ezk 1:7-14)`), and you can jump (`o`), re-anchor (`m`), or start a fresh note (`n`).
 - **Word-by-word original languages:** Press `←`/`→` inside a verse to auto-sync the Hebrew/Greek lexicon & expanded morphology, scroll full BDB/Abbott-Smith outlines cleanly, and press `y` to yank citations directly into your notes.
+- **Bilingual Turkish Bible support (`TR` / `TurNTB`):** Optional `berea --setup-tr` installs official *Kutsal Kitap (Yeni Çeviri 2009/2013)* with authentic headings, footnotes, and cross-references (via `mod2imp` / `libsword-utils`). Press `L` anytime to toggle `LSB ↔ TR` on the same verse — Turkish notes live in their own separate `notes_tr` table inside `vault.enc`, with Unicode Turkish word selection, Turkish↔Greek/Hebrew lexicon sync, and Turkish cross-reference previews.
 - **Low overhead & portable:** Fast startup, zero daemon, zero Electron/JS/network runtime, respects `$BEREA_DATA_DIR` and `$XDG_DATA_HOME`.
 
 ## Quick Install
@@ -43,6 +44,8 @@ berea
 ```text
 berea                 Open default vault ($BEREA_DATA_DIR/vault.enc)
 berea --setup         Download & build offline reference database (scholar.db)
+berea --setup-tr      Add Turkish Bible (TurNTB with headings, footnotes & xrefs)
+berea --tr-file PATH  Import a custom Turkish Bible JSON with --setup-tr
 berea --vault PATH    Open a custom encrypted vault file
 berea --auto-lock N   Override auto-lock timeout for this session (0 = OFF)
 berea --version       Print version
@@ -54,7 +57,8 @@ berea --help          Show help
 ### Scripture Pane
 | Key | Action |
 | :--- | :--- |
-| `g` | Go to any passage range (`Rom 8:1-11`, `Gen 1:1-2:3`, `Ps 23`, `Jude 5-10`) |
+| `g` | Go to any passage range (`Rom 8:1-11`, `Yuhanna 4:1-42`, `1. Korintliler 13`) |
+| `L` | Toggle **`LSB` ↔ `TR`** (*Kutsal Kitap*, separate `notes_tr` notebook) |
 | `[` / `]` | Previous / next chapter |
 | `↑`/`↓` or `j`/`k` | Move verse cursor (or scroll in prose mode) |
 | `←` / `→` | Select English word (auto-syncs Hebrew/Greek Lexicon) or cycle XRefs |
@@ -74,7 +78,7 @@ berea --help          Show help
 | `n` / `Ctrl+N` | New study note for current passage |
 | `J` / `K` | Cycle exact & overlapping notes on current passage |
 | `o` / `m` | Open linked note's original range / re-anchor note to current range |
-| `p` | Study Library (search all notes; `Tab` toggles Recent vs Canonical sort) |
+| `p` | Study Library (`Tab` sorts Recent/Canonical; `Ctrl+T` flips `LSB ↔ TR` notebook) |
 | `r` / `Ctrl+R` | Set/edit study heading |
 | `t` / `Ctrl+T` | Cycle study type (`exegesis`, `word-study`, `sermon`, `devotional`, `question`) |
 | `Tab` (Write) | Autocomplete English + theological terms |
@@ -118,6 +122,7 @@ print(json.dumps(json.loads(plain), indent=2, ensure_ascii=False))
 - **Cross-References:** [OpenBible.info](https://www.openbible.info/labs/cross-references/) — CC BY 4.0.
 - **Footnotes & Supplemental Headings:** Berean Standard Bible (BSB) USFM — Public Domain.
 - **English Text:** Legacy Standard Bible (LSB) JSON via Bolls Life API (not redistributed in this repository).
+- **Turkish Text (optional `--setup-tr`):** *Kutsal Kitap Yeni Çeviri* (`TurNTB`, © Kitab-ı Mukaddes Şirketi & Yeni Yaşam Yayınları, fetched locally from CrossWire SWORD; requires `libsword-utils` / `mod2imp`, not redistributed in this repository).
 
 ## Testing
 

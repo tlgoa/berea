@@ -31,6 +31,13 @@ def extract_tags(text: str) -> str:
     return " ".join(found)
 
 
+NOTEBOOKS = ("LSB", "TR")
+
+
+def _notes_table(notebook: str = "LSB") -> str:
+    return "notes_tr" if (notebook or "LSB").upper() == "TR" else "notes"
+
+
 def _tr_lower(text: str) -> str:
     return text.replace("İ", "i").replace("I", "ı").lower()
 
@@ -70,6 +77,25 @@ class StudyDB:
         )
         cur.execute(
             """
+            CREATE TABLE IF NOT EXISTS notes_tr (
+                id TEXT PRIMARY KEY,
+                passage_ref TEXT NOT NULL,
+                start_bcv INTEGER NOT NULL,
+                end_bcv INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                body TEXT NOT NULL DEFAULT '',
+                study_type TEXT NOT NULL DEFAULT '',
+                tags TEXT NOT NULL DEFAULT ''
+            )
+            """
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_notes_tr_bcv ON notes_tr(start_bcv, end_bcv, updated_at DESC)"
+        )
+        cur.execute(
+            """
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -87,28 +113,30 @@ class StudyDB:
         data = json.loads(raw)
         cur = self.conn.cursor()
         cur.execute("DELETE FROM notes")
+        cur.execute("DELETE FROM notes_tr")
         cur.execute("DELETE FROM settings")
-        for row in data.get("notes", []):
-            title = row.get("title", "")
-            body = row.get("body", "")
-            cur.execute(
-                """
-                INSERT INTO notes (id, passage_ref, start_bcv, end_bcv, created_at, updated_at, title, body, study_type, tags)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    row["id"],
-                    row["passage_ref"],
-                    int(row["start_bcv"]),
-                    int(row["end_bcv"]),
-                    row["created_at"],
-                    row["updated_at"],
-                    title,
-                    body,
-                    row.get("study_type", ""),
-                    row.get("tags", extract_tags(f"{title} {body}")),
-                ),
-            )
+        for tbl, key in (("notes", "notes"), ("notes_tr", "notes_tr")):
+            for row in data.get(key, []):
+                title = row.get("title", "")
+                body = row.get("body", "")
+                cur.execute(
+                    f"""
+                    INSERT INTO {tbl} (id, passage_ref, start_bcv, end_bcv, created_at, updated_at, title, body, study_type, tags)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        row["id"],
+                        row["passage_ref"],
+                        int(row["start_bcv"]),
+                        int(row["end_bcv"]),
+                        row["created_at"],
+                        row["updated_at"],
+                        title,
+                        body,
+                        row.get("study_type", ""),
+                        row.get("tags", extract_tags(f"{title} {body}")),
+                    ),
+                )
         for k, v in data.get("settings", {}).items():
             cur.execute("INSERT INTO settings(key, value) VALUES (?, ?)", (k, str(v)))
         cur.execute("INSERT OR IGNORE INTO settings(key, value) VALUES ('auto_lock_minutes', '0')")
@@ -120,15 +148,20 @@ class StudyDB:
             dict(r)
             for r in cur.execute("SELECT * FROM notes ORDER BY updated_at DESC")
         ]
+        notes_tr = [
+            dict(r)
+            for r in cur.execute("SELECT * FROM notes_tr ORDER BY updated_at DESC")
+        ]
         settings = {
             r["key"]: r["value"]
             for r in cur.execute("SELECT key, value FROM settings")
         }
         payload = {
-            "schema": 1,
+            "schema": 2,
             "exported_at": datetime.now().isoformat(timespec="seconds"),
             "settings": settings,
             "notes": notes,
+            "notes_tr": notes_tr,
         }
         raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         return zlib.compress(raw, level=6)
@@ -154,13 +187,15 @@ class StudyDB:
         title: str = "",
         body: str = "",
         study_type: str = "",
+        notebook: str = "LSB",
     ) -> dict:
+        tbl = _notes_table(notebook)
         nid = uuid.uuid4().hex
         now_iso = datetime.now().isoformat(timespec="seconds")
         tags = extract_tags(f"{title} {body}")
         self.conn.execute(
-            """
-            INSERT INTO notes (id, passage_ref, start_bcv, end_bcv, created_at, updated_at, title, body, study_type, tags)
+            f"""
+            INSERT INTO {tbl} (id, passage_ref, start_bcv, end_bcv, created_at, updated_at, title, body, study_type, tags)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
@@ -177,7 +212,7 @@ class StudyDB:
             ),
         )
         self.conn.commit()
-        return self.get_note(nid)  # type: ignore
+        return self.get_note(nid, notebook=notebook)  # type: ignore
 
     def update_note(
         self,
@@ -185,8 +220,10 @@ class StudyDB:
         body: str,
         title: Optional[str] = None,
         study_type: Optional[str] = None,
+        notebook: str = "LSB",
     ) -> Optional[dict]:
-        existing = self.get_note(note_id)
+        tbl = _notes_table(notebook)
+        existing = self.get_note(note_id, notebook=notebook)
         if not existing:
             return None
         new_title = existing["title"] if title is None else title.strip()
@@ -194,35 +231,48 @@ class StudyDB:
         now_iso = datetime.now().isoformat(timespec="seconds")
         tags = extract_tags(f"{new_title} {body}")
         self.conn.execute(
-            "UPDATE notes SET title = ?, body = ?, study_type = ?, tags = ?, updated_at = ? WHERE id = ?",
+            f"UPDATE {tbl} SET title = ?, body = ?, study_type = ?, tags = ?, updated_at = ? WHERE id = ?",
             (new_title, body, new_type, tags, now_iso, note_id),
         )
         self.conn.commit()
-        return self.get_note(note_id)
+        return self.get_note(note_id, notebook=notebook)
 
     def reanchor_note(
-        self, note_id: str, passage_ref: str, start_bcv: int, end_bcv: int
+        self,
+        note_id: str,
+        passage_ref: str,
+        start_bcv: int,
+        end_bcv: int,
+        notebook: str = "LSB",
     ) -> Optional[dict]:
-        existing = self.get_note(note_id)
+        tbl = _notes_table(notebook)
+        existing = self.get_note(note_id, notebook=notebook)
         if not existing:
             return None
         now_iso = datetime.now().isoformat(timespec="seconds")
         self.conn.execute(
-            "UPDATE notes SET passage_ref = ?, start_bcv = ?, end_bcv = ?, updated_at = ? WHERE id = ?",
+            f"UPDATE {tbl} SET passage_ref = ?, start_bcv = ?, end_bcv = ?, updated_at = ? WHERE id = ?",
             (passage_ref, int(start_bcv), int(end_bcv), now_iso, note_id),
         )
         self.conn.commit()
-        return self.get_note(note_id)
+        return self.get_note(note_id, notebook=notebook)
 
-    def delete_note(self, note_id: str) -> None:
-        self.conn.execute("DELETE FROM notes WHERE id = ?", (note_id,))
+    def delete_note(self, note_id: str, notebook: str = "LSB") -> None:
+        tbl = _notes_table(notebook)
+        self.conn.execute(f"DELETE FROM {tbl} WHERE id = ?", (note_id,))
         self.conn.commit()
 
-    def get_note(self, note_id: str) -> Optional[dict]:
+    def get_note(self, note_id: str, notebook: str = "LSB") -> Optional[dict]:
+        tbl = _notes_table(notebook)
         row = self.conn.execute(
-            "SELECT * FROM notes WHERE id = ?", (note_id,)
+            f"SELECT * FROM {tbl} WHERE id = ?", (note_id,)
         ).fetchone()
         return dict(row) if row else None
+
+    def count_notes(self, notebook: str = "LSB") -> int:
+        tbl = _notes_table(notebook)
+        row = self.conn.execute(f"SELECT COUNT(*) AS cnt FROM {tbl}").fetchone()
+        return int(row["cnt"]) if row else 0
 
     def notes_for_range(
         self,
@@ -230,16 +280,18 @@ class StudyDB:
         end_bcv: int,
         verse_bcvs: Optional[List[int]] = None,
         is_full_chapter: bool = False,
+        notebook: str = "LSB",
     ) -> List[dict]:
+        tbl = _notes_table(notebook)
         # Match exact and any overlapping notes; classify and rank smartly.
         query_end = end_bcv
         if is_full_chapter:
             eb, ec, _ = split_bcv(end_bcv)
             query_end = eb * 1_000_000 + ec * 1_000 + 999
         rows = self.conn.execute(
-            """
+            f"""
             SELECT *
-            FROM notes
+            FROM {tbl}
             WHERE start_bcv <= ? AND end_bcv >= ?
             """,
             (query_end, start_bcv),
@@ -283,7 +335,8 @@ class StudyDB:
             n["_overlap_start"] = ov_start
             n["_overlap_end"] = ov_end
             n["_overlap_count"] = ov_count
-            n["_overlap_label"] = format_range(ov_start, ov_end, short=True)
+            lang = "tr" if (notebook or "LSB").upper() == "TR" else "en"
+            n["_overlap_label"] = format_range(ov_start, ov_end, short=True, lang=lang)
             ranked.append((rel_order[relation], -ov_count, n["updated_at"], n))
 
         # Order: exact -> inside -> contains -> partial; within tier: largest overlap then newest
@@ -301,14 +354,15 @@ class StudyDB:
         return out
 
     def annotated_bcvs_in_range(
-        self, start_bcv: int, end_bcv: int, verse_bcvs: List[int]
+        self, start_bcv: int, end_bcv: int, verse_bcvs: List[int], notebook: str = "LSB"
     ) -> Dict[int, int]:
         if not verse_bcvs:
             return {}
+        tbl = _notes_table(notebook)
         eb, ec, _ = split_bcv(end_bcv)
         query_end = max(end_bcv, eb * 1_000_000 + ec * 1_000 + 999)
         rows = self.conn.execute(
-            "SELECT start_bcv, end_bcv FROM notes WHERE start_bcv <= ? AND end_bcv >= ?",
+            f"SELECT start_bcv, end_bcv FROM {tbl} WHERE start_bcv <= ? AND end_bcv >= ?",
             (query_end, start_bcv),
         ).fetchall()
         counts: Dict[int, int] = {}
@@ -319,9 +373,10 @@ class StudyDB:
                     counts[bcv] = counts.get(bcv, 0) + 1
         return counts
 
-    def list_notes(self, query: str = "", canonical: bool = False) -> List[dict]:
+    def list_notes(self, query: str = "", canonical: bool = False, notebook: str = "LSB") -> List[dict]:
+        tbl = _notes_table(notebook)
         order = "start_bcv ASC, end_bcv ASC, updated_at DESC" if canonical else "updated_at DESC"
-        rows = self.conn.execute(f"SELECT * FROM notes ORDER BY {order}").fetchall()
+        rows = self.conn.execute(f"SELECT * FROM {tbl} ORDER BY {order}").fetchall()
         notes = [dict(r) for r in rows]
         q = _tr_lower(query.strip())
         if not q:
@@ -337,33 +392,45 @@ class StudyDB:
         ]
 
     def export_markdown(self, scholar=None) -> str:
-        notes = self.list_notes(canonical=True)
-        lines = ["# Berea Bible Study Notes", ""]
-        for n in notes:
-            header = f"## {n['passage_ref']}"
-            if n["title"]:
-                header += f" — {n['title']}"
-            lines.append(header)
-            meta = [n["updated_at"][:16].replace("T", " ")]
-            if n["study_type"]:
-                meta.append(n["study_type"])
-            lines.append(f"*{ ' · '.join(meta) }*")
+        sections = [
+            ("LSB", "# Berea Bible Study Notes (LSB)"),
+            ("TR", "# Berea Kutsal Kitap Notları (TR)"),
+        ]
+        lines: List[str] = []
+        for nb, heading in sections:
+            notes = self.list_notes(canonical=True, notebook=nb)
+            if not notes and nb == "TR":
+                continue
+            if lines:
+                lines.append("")
+            lines.append(heading)
             lines.append("")
-            if scholar is not None:
-                verses = scholar.get_verses(n["start_bcv"], n["end_bcv"])
-                if verses and len(verses) <= 15:
-                    multi_ch = verses[0]["chapter"] != verses[-1]["chapter"]
-                    for v in verses:
-                        lbl = f"{v['chapter']}:{v['verse']}" if multi_ch else f"{v['verse']}"
-                        lines.append(f"> **{lbl}** {v['text']}")
-                    lines.append("")
-            lines.append(n["body"].rstrip())
-            lines.append("")
+            for n in notes:
+                header = f"## {n['passage_ref']}"
+                if n["title"]:
+                    header += f" — {n['title']}"
+                lines.append(header)
+                meta = [n["updated_at"][:16].replace("T", " ")]
+                if n["study_type"]:
+                    meta.append(n["study_type"])
+                lines.append(f"*{ ' · '.join(meta) }*")
+                lines.append("")
+                if scholar is not None:
+                    verses = scholar.get_verses(n["start_bcv"], n["end_bcv"], trans=nb)
+                    if verses and len(verses) <= 15:
+                        multi_ch = verses[0]["chapter"] != verses[-1]["chapter"]
+                        for v in verses:
+                            lbl = f"{v['chapter']}:{v['verse']}" if multi_ch else f"{v['verse']}"
+                            lines.append(f"> **{lbl}** {v['text']}")
+                        lines.append("")
+                lines.append(n["body"].rstrip())
+                lines.append("")
         return "\n".join(lines).rstrip() + "\n"
 
     def close(self) -> None:
         try:
             self.conn.execute("DELETE FROM notes")
+            self.conn.execute("DELETE FROM notes_tr")
             self.conn.execute("DELETE FROM settings")
             self.conn.commit()
         except Exception:

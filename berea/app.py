@@ -34,7 +34,13 @@ from .crypto import (
 from .db import STUDY_TYPES, StudyDB, word_count
 from .editor import TextEditor
 from .langtools import LanguageAssistant, tr_lower
-from .scholar import ScholarStore, expand_morphology, match_english_word_to_orig
+from .scholar import (
+    ScholarStore,
+    expand_morphology,
+    match_english_word_to_orig,
+    match_turkish_word_to_orig_group,
+    translate_gloss_to_tr,
+)
 
 def _default_berea_dir() -> str:
     env_dir = os.environ.get("BEREA_DATA_DIR")
@@ -110,6 +116,7 @@ class BereaApp:
         # Scripture state
         self.start_bcv: int = 45_008_001
         self.end_bcv: int = 45_008_011
+        self.active_trans: str = "LSB"
         self.passage_ref: str = "Romans 8:1-11"
         self.verses: List[dict] = []
         self.headings: Dict[int, str] = {}
@@ -119,6 +126,8 @@ class BereaApp:
         self._manual_scroll: bool = False
         self._last_scripture_max_scroll: int = 0
         self.annotated_bcvs: Dict[int, int] = {}
+        self._verse_groups: List[Tuple[int, int]] = []
+        self._tr_gloss_cache: Dict[str, str] = {}
 
         # Toggles on left pane
         self.show_headings: bool = True
@@ -225,6 +234,7 @@ class BereaApp:
                 title=self.draft_title,
                 body=body,
                 study_type=self.draft_type,
+                notebook=self.active_trans,
             )
             self.current_note = created
             self.editor.dirty = False
@@ -235,6 +245,7 @@ class BereaApp:
                 body,
                 title=self.draft_title,
                 study_type=self.draft_type,
+                notebook=self.active_trans,
             )
             if updated:
                 self.current_note = updated
@@ -248,6 +259,7 @@ class BereaApp:
         self.db.set_setting("last_start_bcv", str(self.start_bcv))
         self.db.set_setting("last_end_bcv", str(self.end_bcv))
         self.db.set_setting("last_ref", self.passage_ref)
+        self.db.set_setting("last_trans", self.active_trans)
         payload = self.db.export_to_bytes()
         blob = encrypt_vault(payload, self.key, self.salt, self.kdf_params)
         atomic_write_vault(self.vault_path, blob)
@@ -258,7 +270,7 @@ class BereaApp:
             self.annotated_bcvs = {}
             return
         self.annotated_bcvs = self.db.annotated_bcvs_in_range(
-            self.start_bcv, self.end_bcv, [v["bcv"] for v in self.verses]
+            self.start_bcv, self.end_bcv, [v["bcv"] for v in self.verses], notebook=self.active_trans
         )
 
     def _lock_vault(self, reason: str = "Vault locked.") -> None:
@@ -324,17 +336,41 @@ class BereaApp:
 
     def _post_unlock_open(self) -> None:
         assert self.db is not None
-        all_notes = self.db.list_notes()
+        all_notes = self.db.list_notes(notebook="LSB") + self.db.list_notes(notebook="TR")
         self.lang.learn_from_texts([f"{n['title']} {n['body']}" for n in all_notes])
+        saved_trans = self.db.get_setting("last_trans", "LSB").upper()
+        self.active_trans = saved_trans if self.scholar.has_translation(saved_trans) else "LSB"
         sb = int(self.db.get_setting("last_start_bcv", "45008001"))
         eb = int(self.db.get_setting("last_end_bcv", "45008011"))
-        ref = self.db.get_setting("last_ref", format_range(sb, eb))
+        ref = self.db.get_setting("last_ref", format_range(sb, eb, lang=self._trans_lang()))
         self._load_passage(sb, eb, ref)
         has_bible, _, _, has_lex, _ = self.scholar.status_summary()
         if has_bible and not has_lex:
             self._set_toast("Tip: run 'berea --setup' for Greek/Hebrew lexicon & headings", 4.5)
 
     # ---- Passage & Note Loading ----
+
+    def _trans_lang(self) -> str:
+        return "tr" if self.active_trans == "TR" else "en"
+
+    def _switch_translation(self) -> None:
+        target = "TR" if self.active_trans == "LSB" else "LSB"
+        if target == "TR" and not self.scholar.has_translation("TR"):
+            self._set_toast("Turkish Bible not installed — run 'berea --setup-tr'", 3.8)
+            return
+        if self.db:
+            self._persist_vault()
+        cur_bcv = None
+        if self.verses and 0 <= self.selected_verse_idx < len(self.verses):
+            cur_bcv = self.verses[self.selected_verse_idx]["bcv"]
+        self.active_trans = target
+        self._load_passage(self.start_bcv, self.end_bcv, focus_bcv=cur_bcv)
+        if self.db:
+            self._persist_vault()
+        if target == "TR":
+            self._set_toast("Switched to Kutsal Kitap (TR · separate notes_tr notebook)", 2.8)
+        else:
+            self._set_toast("Switched to LSB (English notebook)", 2.4)
 
     def _load_passage(
         self,
@@ -347,20 +383,26 @@ class BereaApp:
         if self.db and (self.editor.dirty or (self.current_note is None and self.editor.get_text().strip())):
             self._persist_vault()
 
-        self.verses = self.scholar.get_verses(start_bcv, end_bcv)
+        lang = self._trans_lang()
+        self.verses = self.scholar.get_verses(start_bcv, end_bcv, trans=self.active_trans)
         if self.verses:
             real_start = self.verses[0]["bcv"]
             real_end = self.verses[-1]["bcv"]
             self.start_bcv = real_start
             self.end_bcv = real_end
-            self.passage_ref = label or format_range(real_start, real_end)
+            self.passage_ref = label or format_range(real_start, real_end, lang=lang)
         else:
             self.start_bcv = start_bcv
             self.end_bcv = end_bcv
-            self.passage_ref = label or format_range(start_bcv, end_bcv)
+            self.passage_ref = label or format_range(start_bcv, end_bcv, lang=lang)
 
-        self.headings = self.scholar.get_headings(self.start_bcv, self.end_bcv)
-        self.footnotes = self.scholar.get_footnotes(self.start_bcv, self.end_bcv)
+        self.headings = self.scholar.get_headings(
+            self.start_bcv, self.end_bcv, trans=self.active_trans
+        )
+        self.footnotes = self.scholar.get_footnotes(
+            self.start_bcv, self.end_bcv, trans=self.active_trans
+        )
+        self._verse_groups = []
         self.scripture_scroll = 0
         self._manual_scroll = False
         self._last_scripture_max_scroll = 0
@@ -378,9 +420,15 @@ class BereaApp:
         if not self.db:
             return
         verse_bcvs = [v["bcv"] for v in self.verses]
-        full_ch = self.scholar.is_full_chapter(self.start_bcv, self.end_bcv)
+        full_ch = self.scholar.is_full_chapter(
+            self.start_bcv, self.end_bcv, trans=self.active_trans
+        )
         self.passage_notes = self.db.notes_for_range(
-            self.start_bcv, self.end_bcv, verse_bcvs=verse_bcvs, is_full_chapter=full_ch
+            self.start_bcv,
+            self.end_bcv,
+            verse_bcvs=verse_bcvs,
+            is_full_chapter=full_ch,
+            notebook=self.active_trans,
         )
         self._refresh_annotated_bcvs()
         self.note_idx = 0
@@ -416,6 +464,7 @@ class BereaApp:
             title="",
             body="",
             study_type="",
+            notebook=self.active_trans,
         )
         self._persist_vault()
         self._load_notes_for_current_passage(select_note_id=created["id"])
@@ -433,7 +482,7 @@ class BereaApp:
             self.drawer_words = self.scholar.get_words_for_verse(bcv)
             self.drawer_word_idx = min(self.drawer_word_idx, max(0, len(self.drawer_words) - 1))
         elif self.drawer_mode == "XREF":
-            self.drawer_xrefs = self.scholar.get_cross_refs(bcv)
+            self.drawer_xrefs = self.scholar.get_cross_refs(bcv, trans=self.active_trans)
             self.drawer_xref_idx = min(self.drawer_xref_idx, max(0, len(self.drawer_xrefs) - 1))
 
     # ---- Colors & Safe Drawing ----
@@ -774,7 +823,10 @@ class BereaApp:
     # ---- Left Pane: Scripture + Footnotes + Lexicon/XRef Drawer ----
 
     def _verse_word_spans(self, text: str) -> List[Tuple[int, int, str]]:
-        return [(m.start(), m.end(), m.group(0)) for m in re.finditer(r"[A-Za-z0-9'’\-]+", text)]
+        return [
+            (m.start(), m.end(), m.group(0))
+            for m in re.finditer(r"[^\W_]+(?:['’\-][^\W_]+)*", text, flags=re.UNICODE)
+        ]
 
     def _wrap_slices(self, text: str, w_first: int, w_next: int) -> List[Tuple[int, int]]:
         if not text:
@@ -806,10 +858,11 @@ class BereaApp:
 
         is_active = self.focus == "SCRIPTURE"
         hdr_attr = self.c_title if is_active else self.c_muted
-        self._safe_add(self.stdscr, 0, px, f"{self.passage_ref} · LSB", hdr_attr)
+        self._safe_add(self.stdscr, 0, px, f"{self.passage_ref} · {self.active_trans}", hdr_attr)
 
-        _, has_h, has_fn, has_lex, has_xr = self.scholar.status_summary()
-        toggles = ["V:prose" if self.hide_verse_nums else "V:#"]
+        _, has_h, has_fn, has_lex, has_xr = self.scholar.status_summary(trans=self.active_trans)
+        toggles = [f"L:{self.active_trans}"] if self.scholar.has_translation("TR") else []
+        toggles.append("V:prose" if self.hide_verse_nums else "V:#")
         if has_h:
             toggles.append("H" if self.show_headings else "h")
         if has_fn:
@@ -878,7 +931,11 @@ class BereaApp:
                         disp_rows.append((-1, "", "", "", 0, 0, self.c_normal, None))
                     for hl in textwrap.wrap(sec_h, width=inner_w):
                         disp_rows.append((-1, "", hl, "", 0, 0, self.c_warm | curses.A_BOLD, None))
-                para = " ".join(sv["text"] for sv in sec_verses)
+                dedup_texts: List[str] = []
+                for sv in sec_verses:
+                    if not dedup_texts or sv["text"] != dedup_texts[-1]:
+                        dedup_texts.append(sv["text"])
+                para = " ".join(dedup_texts)
                 # Map selected verse if in prose mode
                 for sl_s, sl_e in self._wrap_slices(para, inner_w - 2, inner_w - 2):
                     disp_rows.append((-1, "", para[sl_s:sl_e], para, sl_s, sl_e, self.c_normal, None))
@@ -888,15 +945,40 @@ class BereaApp:
             self._last_scripture_max_scroll = max_scroll
             self.scripture_scroll = max(0, min(self.scripture_scroll, max_scroll))
         else:
-            # Uniform gutter width so chapter:verse and verse numbers align cleanly
+            # Group consecutive identical verses in the same chapter (e.g., merged Turkish 4:1-3)
+            groups: List[Tuple[int, int]] = []
+            gi = 0
+            while gi < len(self.verses):
+                g_end = gi
+                base_ch = self.verses[gi]["chapter"]
+                base_txt = self.verses[gi]["text"]
+                while (
+                    g_end + 1 < len(self.verses)
+                    and self.verses[g_end + 1]["chapter"] == base_ch
+                    and self.verses[g_end + 1]["text"] == base_txt
+                    and not (self.show_headings and self.verses[g_end + 1]["bcv"] in self.headings)
+                ):
+                    g_end += 1
+                groups.append((gi, g_end))
+                gi = g_end + 1
+            self._verse_groups = groups
+
+            # Uniform gutter width so chapter:verse, merged ranges (4:1-3), and numbers align cleanly
             max_lbl_w = 2
-            for v_i, v_o in enumerate(self.verses):
-                _, ch_n, vs_n = split_bcv(v_o["bcv"])
-                lbl_s = f"{ch_n}:{vs_n}" if (v_i == 0 or vs_n == 1) else f"{vs_n}"
+            group_labels: List[str] = []
+            for g_i, (gs, ge) in enumerate(groups):
+                _, ch_n, vs_s = split_bcv(self.verses[gs]["bcv"])
+                _, _, vs_e = split_bcv(self.verses[ge]["bcv"])
+                if gs == ge:
+                    lbl_s = f"{ch_n}:{vs_s}" if (g_i == 0 or vs_s == 1) else f"{vs_s}"
+                else:
+                    lbl_s = f"{ch_n}:{vs_s}-{vs_e}" if (g_i == 0 or vs_s == 1) else f"{vs_s}-{vs_e}"
+                group_labels.append(lbl_s)
                 if len(lbl_s) > max_lbl_w:
                     max_lbl_w = len(lbl_s)
 
-            for idx, v in enumerate(self.verses):
+            for g_i, (gs, ge) in enumerate(groups):
+                v = self.verses[gs]
                 bcv = v["bcv"]
                 if self.show_headings and bcv in self.headings:
                     if disp_rows:
@@ -904,7 +986,10 @@ class BereaApp:
                     for hl in textwrap.wrap(self.headings[bcv], width=inner_w):
                         disp_rows.append((-1, "", hl, "", 0, 0, self.c_warm | curses.A_BOLD, None))
 
-                verse_start_row[idx] = len(disp_rows)
+                g_start_row = len(disp_rows)
+                for m_idx in range(gs, ge + 1):
+                    verse_start_row[m_idx] = g_start_row
+
                 v_text = v["text"]
                 if self.show_footnotes and bcv in self.footnotes:
                     marks = []
@@ -914,13 +999,14 @@ class BereaApp:
                         active_footnotes.append((f"[{fn_counter}] {format_bcv(bcv, short=True)}", note))
                     v_text = f"{v_text} {' '.join(marks)}"
 
-                _, ch_num, vs_num = split_bcv(bcv)
-                raw_lbl = f"{ch_num}:{vs_num}" if (idx == 0 or vs_num == 1) else f"{vs_num}"
-                prefix = f"{raw_lbl:>{max_lbl_w}} "
+                prefix = f"{group_labels[g_i]:>{max_lbl_w}} "
                 indent = " " * len(prefix)
 
+                is_sel_group = gs <= self.selected_verse_idx <= ge
+                rep_idx = self.selected_verse_idx if is_sel_group else gs
+
                 sel_span = None
-                if idx == self.selected_verse_idx and self.selected_word_idx >= 0:
+                if is_sel_group and self.selected_word_idx >= 0:
                     spans = self._verse_word_spans(v["text"])
                     if spans:
                         w_i = min(self.selected_word_idx, len(spans) - 1)
@@ -940,9 +1026,10 @@ class BereaApp:
                 for s_i_row, (sl_s, sl_e) in enumerate(slices):
                     p_str = prefix if s_i_row == 0 else indent
                     if sel_span and sel_span[0] < sl_e and sel_span[1] > sl_s:
-                        verse_start_row[idx] = len(disp_rows)
+                        for m_idx in range(gs, ge + 1):
+                            verse_start_row[m_idx] = len(disp_rows)
                     disp_rows.append(
-                        (idx, p_str, v_text[sl_s:sl_e], v_text, sl_s, sl_e, self.c_normal, sel_span)
+                        (rep_idx, p_str, v_text[sl_s:sl_e], v_text, sl_s, sl_e, self.c_normal, sel_span)
                     )
 
                 for tag, fnote in verse_notes:
@@ -950,14 +1037,16 @@ class BereaApp:
                     for fi, fl in enumerate(
                         textwrap.wrap(
                             f"{tag} {fnote}",
-                            width=max(14, inner_w - 2 - len(fn_indent)),
+                            width=max(14, inner_w - 3 - len(fn_indent)),
                         )
                     ):
                         disp_rows.append(
                             (-1, fn_indent if fi == 0 else fn_indent + " " * (len(tag) + 1), fl, "", 0, 0, self.c_muted, None)
                         )
 
-                verse_end_row[idx] = max(verse_start_row[idx], len(disp_rows) - 1)
+                g_end_row = max(g_start_row, len(disp_rows) - 1)
+                for m_idx in range(gs, ge + 1):
+                    verse_end_row[m_idx] = g_end_row
 
             max_scroll = max(0, len(disp_rows) - text_h)
             self._last_scripture_max_scroll = max_scroll
@@ -1050,7 +1139,7 @@ class BereaApp:
         inner_w = max(18, lw - 4)
         self._safe_add(self.stdscr, top_y, px, "─" * inner_w, self.c_muted)
         v = self.verses[self.selected_verse_idx]
-        ref_lbl = format_bcv(v["bcv"], short=True)
+        ref_lbl = format_bcv(v["bcv"], short=True, lang=self._trans_lang())
 
         if self.drawer_mode == "LEXICON":
             hdr = f"Lexicon · {ref_lbl}  (←/→ word · </> orig · J/K or PgDn scroll · y yank)"
@@ -1106,11 +1195,19 @@ class BereaApp:
             self._safe_add(self.stdscr, top_y + 3, px, truncate_display(line3, inner_w), self.c_warm)
 
             gloss = (lex.get("gloss") if lex else w_gloss) or w_gloss
+            gloss_line = f"Gloss: {gloss}"
+            if self.active_trans == "TR" and gloss:
+                tr_g = self._tr_gloss_cache.get(gloss)
+                if tr_g is None:
+                    tr_g = translate_gloss_to_tr(gloss, self.lang)
+                    self._tr_gloss_cache[gloss] = tr_g
+                if tr_g:
+                    gloss_line += f"  ·  TR: {tr_g}"
             self._safe_add(
                 self.stdscr,
                 top_y + 4,
                 px,
-                truncate_display(f"Gloss: {gloss}", inner_w),
+                truncate_display(gloss_line, inner_w - 14),
                 self.c_accent | curses.A_BOLD,
             )
 
@@ -1157,7 +1254,8 @@ class BereaApp:
             for r_i in range(min(list_rows, len(self.drawer_xrefs) - self.drawer_scroll)):
                 xi = self.drawer_scroll + r_i
                 xr = self.drawer_xrefs[xi]
-                line = f"{xi + 1:>2}. {xr['to_label']:<13} ({xr['votes']:>3})  {xr['preview']}"
+                v_tag = "  ★  " if xr["votes"] < 0 else f"({xr['votes']:>3})"
+                line = f"{xi + 1:>2}. {xr['to_label']:<13} {v_tag}  {xr['preview']}"
                 attr = self.c_select if xi == self.drawer_xref_idx else self.c_normal
                 self._safe_add(self.stdscr, top_y + 2 + r_i, px, truncate_display(line, inner_w), attr)
 
@@ -1178,7 +1276,8 @@ class BereaApp:
         is_notes_active = self.focus in ("NOTES", "WRITE")
 
         # Row 0: Passage link + note count + word count
-        note_tag = f"Notes · {self.passage_ref}"
+        note_prefix = "Notes [TR]" if self.active_trans == "TR" else "Notes"
+        note_tag = f"{note_prefix} · {self.passage_ref}"
         if len(self.passage_notes) > 1:
             ov_n = sum(1 for n in self.passage_notes if n.get("_relation", "exact") != "exact")
             if ov_n > 0:
@@ -1268,13 +1367,24 @@ class BereaApp:
         self.editor.ensure_visible(vis_row, body_h)
 
         if not self.editor.get_text() and self.focus == "WRITE":
-            self._safe_add(
-                self.stdscr,
-                body_y,
-                pad_x,
-                "Write your study notes... (Tab complete · Ctrl+D TR↔EN · Esc stop)",
-                self.c_muted,
+            ph = (
+                "Türkçe çalışma notlarınızı yazın... (Ctrl+D TR↔EN · Esc kaydet)"
+                if self.active_trans == "TR"
+                else "Write your study notes... (Tab complete · Ctrl+D TR↔EN · Esc stop)"
             )
+            self._safe_add(self.stdscr, body_y, pad_x, ph, self.c_muted)
+        elif not self.editor.get_text() and self.db and self.scholar.has_translation("TR"):
+            other_nb = "LSB" if self.active_trans == "TR" else "TR"
+            other_hits = self.db.notes_for_range(self.start_bcv, self.end_bcv, notebook=other_nb)
+            if other_hits:
+                plural = "s" if len(other_hits) != 1 else ""
+                self._safe_add(
+                    self.stdscr,
+                    body_y,
+                    pad_x,
+                    f"({len(other_hits)} {other_nb} note{plural} on this passage · press L to view)",
+                    self.c_muted,
+                )
 
         for i in range(body_h):
             v_idx = self.editor.scroll_y + i
@@ -1395,7 +1505,26 @@ class BereaApp:
         if self.drawer_mode != "LEXICON":
             self.drawer_mode = "LEXICON"
             self._refresh_drawer_data()
-        if self.drawer_words:
+        if self.active_trans == "TR":
+            gs, ge = self.selected_verse_idx, self.selected_verse_idx
+            for a_i, b_i in self._verse_groups:
+                if a_i <= self.selected_verse_idx <= b_i:
+                    gs, ge = a_i, b_i
+                    break
+            words_by_v = [
+                (vi, self.scholar.get_words_for_verse(self.verses[vi]["bcv"]))
+                for vi in range(gs, ge + 1)
+            ]
+            best_vi, best_wi = match_turkish_word_to_orig_group(
+                words_by_v, eng_w, w_i, len(spans), lang=self.lang
+            )
+            if best_vi != self.selected_verse_idx:
+                self.selected_verse_idx = best_vi
+                self._refresh_drawer_data()
+            if self.drawer_words:
+                self.drawer_scroll = 0
+                self.drawer_word_idx = min(best_wi, len(self.drawer_words) - 1)
+        elif self.drawer_words:
             self.drawer_scroll = 0
             self.drawer_word_idx = match_english_word_to_orig(
                 self.drawer_words, eng_w, w_i, len(spans)
@@ -1408,20 +1537,25 @@ class BereaApp:
             return
         v = self.verses[self.selected_verse_idx]
         spans = self._verse_word_spans(v["text"])
+        cur_gs, cur_ge = self.selected_verse_idx, self.selected_verse_idx
+        for a_i, b_i in self._verse_groups:
+            if a_i <= self.selected_verse_idx <= b_i:
+                cur_gs, cur_ge = a_i, b_i
+                break
         if self.selected_word_idx < 0:
             self.selected_word_idx = 0 if delta >= 0 else max(0, len(spans) - 1)
         else:
             nxt = self.selected_word_idx + delta
             if nxt >= len(spans):
-                if self.selected_verse_idx + 1 < len(self.verses):
-                    self.selected_verse_idx += 1
+                if cur_ge + 1 < len(self.verses):
+                    self.selected_verse_idx = cur_ge + 1
                     self.selected_word_idx = 0
                     self._refresh_drawer_data()
                 else:
                     self.selected_word_idx = max(0, len(spans) - 1)
             elif nxt < 0:
-                if self.selected_verse_idx > 0:
-                    self.selected_verse_idx -= 1
+                if cur_gs > 0:
+                    self.selected_verse_idx = cur_gs - 1
                     prev_spans = self._verse_word_spans(self.verses[self.selected_verse_idx]["text"])
                     self.selected_word_idx = max(0, len(prev_spans) - 1)
                     self._refresh_drawer_data()
@@ -1453,11 +1587,13 @@ class BereaApp:
             return
         if ch == "g":
             self._open_range_modal()
+        elif ch == "L":
+            self._switch_translation()
         elif ch == "[":
-            sb, eb = self.scholar.adjacent_chapter(self.start_bcv, -1)
+            sb, eb = self.scholar.adjacent_chapter(self.start_bcv, -1, trans=self.active_trans)
             self._load_passage(sb, eb)
         elif ch == "]":
-            sb, eb = self.scholar.adjacent_chapter(self.start_bcv, +1)
+            sb, eb = self.scholar.adjacent_chapter(self.start_bcv, +1, trans=self.active_trans)
             self._load_passage(sb, eb)
         elif ch in (curses.KEY_UP, "k"):
             if self.hide_verse_nums:
@@ -1587,7 +1723,7 @@ class BereaApp:
                 msg = f"Re-anchor '{cn['passage_ref']}' note to '{self.passage_ref}'? [y/N]"
                 if self._confirm_modal(msg):
                     self.db.reanchor_note(
-                        cn["id"], self.passage_ref, self.start_bcv, self.end_bcv
+                        cn["id"], self.passage_ref, self.start_bcv, self.end_bcv, notebook=self.active_trans
                     )
                     self._persist_vault()
                     self._load_notes_for_current_passage(select_note_id=cn["id"])
@@ -1602,6 +1738,8 @@ class BereaApp:
             self._open_library_modal()
         elif ch == "g":
             self._open_range_modal()
+        elif ch == "L":
+            self._switch_translation()
         elif ch == "z":
             self._cycle_layout_mode()
         elif ch == "?":
@@ -1731,10 +1869,11 @@ class BereaApp:
             snippet = f"{wobj['surface']} ({wobj['translit']}, {wobj['strongs']}, {wobj['morph']}: \"{gloss}\") "
         elif self.drawer_mode == "XREF" and self.drawer_xrefs:
             xr = self.drawer_xrefs[self.drawer_xref_idx]
-            snippet = f"(cf. {xr['to_label']}) "
+            cf_lbl = "bkz." if self.active_trans == "TR" else "cf."
+            snippet = f"({cf_lbl} {xr['to_label']}) "
         else:
-            ref = format_bcv(v["bcv"], short=True)
-            snippet = f'"{v["text"]}" ({ref} LSB)\n'
+            ref = format_bcv(v["bcv"], short=True, lang=self._trans_lang())
+            snippet = f'"{v["text"]}" ({ref} {self.active_trans})\n'
 
         cur_line = self.editor.lines[self.editor.row]
         if self.editor.col > 0 and cur_line[self.editor.col - 1] not in (" ", "\n", "\t"):
@@ -1773,7 +1912,7 @@ class BereaApp:
         if not self.db or not self.current_note:
             return
         if self._confirm_modal("Delete this study note permanently? [y/N]"):
-            self.db.delete_note(self.current_note["id"])
+            self.db.delete_note(self.current_note["id"], notebook=self.active_trans)
             self.editor.dirty = False
             self.current_note = None
             self._persist_vault()
@@ -1793,7 +1932,7 @@ class BereaApp:
             self._set_toast("Could not parse passage reference.")
             return
         sb, eb, lbl = parsed
-        self._load_passage(sb, eb, lbl)
+        self._load_passage(sb, eb, format_range(sb, eb, lang=self._trans_lang()))
         self.focus = "SCRIPTURE"
 
     def _modal_read_key(self, win):
@@ -1830,9 +1969,12 @@ class BereaApp:
         while True:
             win.erase()
             win.box()
-            self._safe_add(
-                win, 1, 2, "Search LSB Bible or Strong's (e.g. grace, G2631, H2617)", self.c_title
+            s_hdr = (
+                "Search Kutsal Kitap (TR) or Strong's (e.g. lütuf, G2631, H2617)"
+                if self.active_trans == "TR"
+                else "Search LSB Bible or Strong's (e.g. grace, G2631, H2617)"
             )
+            self._safe_add(win, 1, 2, truncate_display(s_hdr, mw - 4), self.c_title)
             self._safe_add(win, 2, 2, f"/ {query}", self.c_accent)
             self._safe_add(win, 3, 2, "─" * max(1, mw - 4), self.c_muted)
 
@@ -1895,14 +2037,14 @@ class BereaApp:
                     self._load_passage(make_bcv(b, c, 1), make_bcv(b, c, 999), focus_bcv=bcv)
                     self.focus = "SCRIPTURE"
                     return
-                results = self.scholar.search(q_s, limit=60)
+                results = self.scholar.search(q_s, limit=60, trans=self.active_trans)
                 last_searched = q_s
                 sel = 0
             elif ch in (curses.KEY_BACKSPACE, "\x7f", "\b"):
                 query = query[:-1]
                 q_s = query.strip()
                 if len(q_s) >= 3:
-                    results = self.scholar.search(q_s, limit=60)
+                    results = self.scholar.search(q_s, limit=60, trans=self.active_trans)
                     last_searched = q_s
                 else:
                     results = []
@@ -1917,7 +2059,7 @@ class BereaApp:
                 query += ch
                 q_s = query.strip()
                 if len(q_s) >= 3:
-                    results = self.scholar.search(q_s, limit=60)
+                    results = self.scholar.search(q_s, limit=60, trans=self.active_trans)
                     last_searched = q_s
                 else:
                     results = []
@@ -1931,9 +2073,10 @@ class BereaApp:
 
         query = ""
         canonical = False
+        lib_nb = self.active_trans
         sel = 0
         while True:
-            notes = self.db.list_notes(query=query, canonical=canonical)
+            notes = self.db.list_notes(query=query, canonical=canonical, notebook=lib_nb)
             list_h = max(1, mh - 6)
             sel = min(sel, max(0, len(notes) - 1))
             scroll = max(0, sel - list_h + 1)
@@ -1942,7 +2085,11 @@ class BereaApp:
             win.box()
             sort_lbl = "Canonical" if canonical else "Recent"
             self._safe_add(
-                win, 1, 2, f"Study Library ({len(notes)} notes · sort: {sort_lbl})", self.c_title
+                win,
+                1,
+                2,
+                truncate_display(f"Study Library [{lib_nb}] ({len(notes)} notes · sort: {sort_lbl})", mw - 4),
+                self.c_title,
             )
             self._safe_add(win, 2, 2, f"/ {query}", self.c_accent)
             self._safe_add(win, 3, 2, "─" * max(1, mw - 4), self.c_muted)
@@ -1964,7 +2111,7 @@ class BereaApp:
                 win,
                 mh - 2,
                 2,
-                truncate_display("[↑/↓] select  [Enter] open  [Tab] sort  [Esc] close", mw - 4),
+                truncate_display("[↑/↓] select  [Enter] open  [Tab] sort  [Ctrl+T] LSB↔TR  [Esc] close", mw - 4),
                 self.c_muted,
             )
             try:
@@ -1985,6 +2132,9 @@ class BereaApp:
             if ch == "\t":
                 canonical = not canonical
                 sel = 0
+            elif ch == "\x14":  # Ctrl+T toggles LSB <-> TR notebook
+                lib_nb = "TR" if lib_nb == "LSB" else "LSB"
+                sel = 0
             elif ch == curses.KEY_UP:
                 sel = max(0, sel - 1)
             elif ch == curses.KEY_DOWN:
@@ -1992,6 +2142,12 @@ class BereaApp:
             elif ch in (curses.KEY_ENTER, "\n", "\r"):
                 if notes:
                     chosen = notes[sel]
+                    if lib_nb == "TR" and not self.scholar.has_translation("TR"):
+                        self._set_toast("Turkish Bible not installed — run 'berea --setup-tr'", 3.5)
+                        return
+                    if lib_nb != self.active_trans:
+                        self._persist_vault()
+                        self.active_trans = lib_nb
                     self._load_passage(
                         chosen["start_bcv"],
                         chosen["end_bcv"],
@@ -2241,10 +2397,16 @@ class BereaApp:
         while True:
             cur_lock = self.db.get_setting("auto_lock_minutes", "0")
             lock_lbl = "OFF" if cur_lock in ("0", "") else f"{cur_lock}m"
+            n_lsb = self.db.count_notes("LSB")
+            n_tr = self.db.count_notes("TR")
             win.erase()
             win.box()
             self._safe_add(
-                win, 1, 2, truncate_display(f"Security & Settings  (auto-lock: {lock_lbl})", mw - 4), self.c_title
+                win,
+                1,
+                2,
+                truncate_display(f"Settings · auto-lock: {lock_lbl} · {n_lsb} LSB / {n_tr} TR notes", mw - 4),
+                self.c_title,
             )
             for i, lbl in enumerate(options):
                 attr = self.c_select if i == sel else self.c_normal
@@ -2361,7 +2523,8 @@ class BereaApp:
     def _open_help_modal(self) -> None:
         lines = [
             ("SCRIPTURE PANE", self.c_title),
-            ("  g              Go to Bible range (Rom 8:1-11, Gen 1:1-2:3)", self.c_normal),
+            ("  g              Go to Bible range (Rom 8:1-11, Yuhanna 4:1-42)", self.c_normal),
+            ("  L              Toggle LSB (English) <-> TR (Kutsal Kitap + notes_tr)", self.c_normal),
             ("  [ / ]          Previous / next chapter", self.c_normal),
             ("  ↑/↓ or j/k     Move verse cursor", self.c_normal),
             ("  x              Toggle Hebrew/Greek Lexicon + Morphology", self.c_normal),

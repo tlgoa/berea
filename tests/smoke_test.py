@@ -134,10 +134,75 @@ def test_scholar_helpers():
     assert match_english_word_to_orig(words, "God", 2, 5) == 1
 
 
+def test_turkish_support():
+    from berea.books import format_range
+    from berea.setup_data import _parse_turkish_json
+
+    assert parse_range("Yuhanna 4:1-42")[:2] == (43004001, 43004042)
+    assert parse_range("1. Korintliler 13:1-13")[:2] == (46013001, 46013013)
+    assert parse_range("İbraniler 11:1")[:2] == (58011001, 58011001)
+    assert parse_range("Hezekiel 1:1-14")[:2] == (26001001, 26001014)
+    assert format_range(43004001, 43004042, lang="tr") == "Yuhanna 4:1-42"
+
+    db = StudyDB()
+    en_n = db.create_note("John 4:1-42", 43004001, 43004042, title="EN note", body="Grace", notebook="LSB")
+    tr_n = db.create_note("Yuhanna 4:1-42", 43004001, 43004042, title="TR notu", body="Lütuf", notebook="TR")
+    assert len(db.list_notes(notebook="LSB")) == 1
+    assert len(db.list_notes(notebook="TR")) == 1
+    assert db.list_notes(notebook="LSB")[0]["id"] == en_n["id"]
+    assert db.list_notes(notebook="TR")[0]["id"] == tr_n["id"]
+    assert db.count_notes("LSB") == 1 and db.count_notes("TR") == 1
+
+    blob = db.export_to_bytes()
+    db2 = StudyDB()
+    db2.load_from_bytes(blob)
+    assert db2.list_notes(notebook="LSB")[0]["title"] == "EN note"
+    assert db2.list_notes(notebook="TR")[0]["title"] == "TR notu"
+
+    md = db2.export_markdown()
+    assert "# Berea Bible Study Notes (LSB)" in md
+    assert "# Berea Kutsal Kitap Notları (TR)" in md
+    db.close()
+    db2.close()
+
+    gb = {"books": [{"nr": 43, "chapters": [{"chapter": 3, "verses": [{"verse": 16, "text": "Tanrı dünyayı"}]}]}]}
+    assert _parse_turkish_json(gb) == [("TR", 43003016, 43, 3, 16, "Tanrı dünyayı")]
+    tb = [{"abbrev": "gn", "chapters": [["Başlangıçta"]]}]
+    assert _parse_turkish_json(tb) == [("TR", 1001001, 1, 1, 1, "Başlangıçta")]
+    bl = [{"book": 19, "chapter": 23, "verse": 1, "text": "RAB çobanımdır"}]
+    assert _parse_turkish_json(bl) == [("TR", 19023001, 19, 23, 1, "RAB çobanımdır")]
+
+
 if __name__ == "__main__":
     test_books()
     test_db_overlaps_and_defaults()
     test_crypto()
     test_editor_and_ui_helpers()
     test_scholar_helpers()
+    test_turkish_support()
+    from berea.setup_data import _parse_turntb_osis_imp
+    from berea.scholar import match_turkish_word_to_orig_group
+    sample_imp = (
+        "$$$Genesis 1:1\n"
+        '<div type="x-milestone" sID="pv1"/><title>Dünyanın Yaratılışı</title>'
+        '<note n="" type="crossReference"><reference type="annotateRef">1:1</reference> '
+        '<reference>Yu.1:1-3; İbr.11:3</reference></note> '
+        "Başlangıçta Tanrı<index index=\"Glossary\" level1=\"Tanrı\"/> göğü ve yeri yarattı.\n"
+        "$$$John 4:1\n"
+        "<title>İsa ile Samiriyeli Kadın</title>Ferisiler, İsa'nın Yahya'dan duydular.\n"
+        "$$$John 4:2\n"
+        "<title>İsa ile Samiriyeli Kadın</title>Ferisiler, İsa'nın Yahya'dan duydular.\n"
+    )
+    vs, hs, fns, xrs = _parse_turntb_osis_imp(sample_imp)
+    assert len(vs) == 3 and "Tanrı" in vs[0][5] and "index" not in vs[0][5]
+    assert len(hs) == 2 and hs[0][2] == "Dünyanın Yaratılışı" and hs[1][2] == "İsa ile Samiriyeli Kadın"
+    assert len(xrs) == 2 and xrs[0][2:4] == (43001001, 43001003) and xrs[1][2:4] == (58011003, 58011003)
+
+    wv = [
+        (0, [{"eng_ctx": "Pharisees", "gloss": "Pharisee"}, {"eng_ctx": "Jesus", "gloss": "Jesus"}]),
+        (2, [{"eng_ctx": "Judea", "gloss": "Judea"}, {"eng_ctx": "Galilee", "gloss": "Galilee"}]),
+    ]
+    assert match_turkish_word_to_orig_group(wv, "İsa'nın", 1, 10) == (0, 1)
+    assert match_turkish_word_to_orig_group(wv, "Celile'ye", 9, 10) == (2, 1)
+
     print("All Berea smoke tests PASSED!")

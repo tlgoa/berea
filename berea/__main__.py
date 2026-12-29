@@ -16,6 +16,17 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Download and build the offline reference database (scholar.db).",
     )
     parser.add_argument(
+        "--setup-tr",
+        action="store_true",
+        help="Add Turkish Bible (Kutsal Kitap) into existing scholar.db without rebuilding LSB/lexicons.",
+    )
+    parser.add_argument(
+        "--tr-file",
+        metavar="PATH",
+        default=None,
+        help="Optional local JSON file to import with --setup-tr.",
+    )
+    parser.add_argument(
         "--vault",
         metavar="PATH",
         default=None,
@@ -46,6 +57,11 @@ def _cli() -> None:
     if args.setup:
         from .setup_data import build_scholar_db
         build_scholar_db()
+        return
+
+    if args.setup_tr:
+        from .setup_data import install_turkish_bible
+        install_turkish_bible(tr_file=args.tr_file)
         return
 
     try:

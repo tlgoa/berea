@@ -248,6 +248,222 @@ def match_english_word_to_orig(
     return best_idx
 
 
+
+def _tr_low(text: str) -> str:
+    return (text or "").replace("İ", "i").replace("I", "ı").lower()
+
+
+_TR_BIBLE_TO_EN: Dict[str, List[str]] = {
+    "isa": ["jesus"], "yahya": ["john"], "tanrı": ["god"], "rab": ["lord", "yahweh"],
+    "mesih": ["christ", "messiah"], "ruh": ["spirit", "wind", "breath"], "kutsal": ["holy"],
+    "baba": ["father"], "oğul": ["son"], "oğl": ["son"], "ferisiler": ["pharisees"],
+    "ferisi": ["pharisee", "pharisees"], "yahudi": ["jew", "jews", "jewish"],
+    "yahudiye": ["judea"], "celile": ["galilee"], "samiriye": ["samaria"],
+    "samiriyeli": ["samaritan", "samaritans"], "sihar": ["sychar"], "yakup": ["jacob"],
+    "yusuf": ["joseph"], "musa": ["moses"], "ibrahim": ["abraham"], "davut": ["david"],
+    "yeruşalim": ["jerusalem"], "israil": ["israel"], "yaratılış": ["creation"],
+    "başlangıç": ["beginning"], "gök": ["heaven", "heavens", "sky"], "göğ": ["heaven", "heavens"],
+    "yer": ["earth", "ground", "place"], "yeryüzü": ["earth"], "su": ["water", "waters"],
+    "sular": ["waters"], "ışık": ["light"], "karanlık": ["darkness"], "gün": ["day"],
+    "gece": ["night"], "ölüm": ["death"], "yaşam": ["life", "living"], "diri": ["living", "alive"],
+    "insan": ["man", "people", "human"], "adam": ["man"], "kadın": ["woman"],
+    "erkek": ["man", "husband"], "koca": ["husband"], "çocuk": ["child", "children"],
+    "öğrenci": ["disciple", "disciples"], "elçi": ["apostle", "messenger"],
+    "peygamber": ["prophet", "prophets"], "kral": ["king"], "kâhin": ["priest"],
+    "tapınak": ["temple"], "dağ": ["mountain"], "kuyu": ["well"], "tarla": ["field", "fields"],
+    "hasat": ["harvest"], "ekmek": ["bread"], "yemek": ["food", "eat"], "yiyecek": ["food"],
+    "içmek": ["drink"], "pınar": ["well", "spring"], "armağan": ["gift"],
+    "kurban": ["sacrifice", "offering"], "günah": ["sin", "sins"], "lütuf": ["grace", "favor"],
+    "iman": ["faith", "belief", "believe"], "inanmak": ["believe"], "inanan": ["believe", "believed"],
+    "sevgi": ["love"], "sevmek": ["love"], "barış": ["peace"], "esenlik": ["peace"],
+    "umut": ["hope"], "sevinç": ["joy"], "hakikat": ["truth"], "gerçek": ["truth", "true"],
+    "söz": ["word", "saying"], "yasa": ["law"], "buyruk": ["commandment"],
+    "müjde": ["gospel"], "vaftiz": ["baptize", "baptizing"], "kurtarıcı": ["savior"],
+    "kurtuluş": ["salvation"], "bağışlamak": ["forgive"], "mahkûmiyet": ["condemnation"],
+    "doğruluk": ["righteousness"], "merhamet": ["mercy"], "görkem": ["glory"],
+    "sonsuz": ["eternal", "forever"], "krallık": ["kingdom"], "tapınma": ["worship"],
+    "tapınmak": ["worship"], "dua": ["prayer", "pray"], "melek": ["angel"],
+    "şeytan": ["devil", "satan"], "kent": ["city", "town"], "ev": ["house"],
+    "yol": ["way", "road"], "kapı": ["door", "gate"], "çoban": ["shepherd"],
+    "kuzu": ["lamb"], "kan": ["blood"], "çarmıh": ["cross"], "diriliş": ["resurrection"],
+    "efendi": ["sir", "lord", "master"], "öğretmen": ["rabbi", "teacher"],
+    "duymak": ["hear", "heard"], "duydu": ["heard"], "öğrenmek": ["learn", "knew", "heard"],
+    "bırakmak": ["leave", "left"], "ayrılmak": ["left", "departed"],
+    "gitmek": ["go", "went", "depart"], "gelmek": ["come", "came"],
+    "görmek": ["see", "saw"], "bilmek": ["know", "knew"], "tanımak": ["know"],
+    "söylemek": ["say", "said", "tell", "told"], "konuşmak": ["speak", "speaking"],
+    "demek": ["say", "said"], "dedi": ["said"], "vermek": ["give", "gave"],
+    "almak": ["take", "receive"], "yapmak": ["do", "make", "work"],
+    "oturmak": ["sit", "sitting"], "yorulmak": ["wearied", "tired"],
+    "susamak": ["thirst", "thirsty"], "istemek": ["ask", "want", "seek"],
+    "dilemek": ["ask"], "aramak": ["seek", "seeking"], "yaratmak": ["create", "created"],
+    "yarattı": ["created"], "hareket": ["moving"], "şahit": ["witness"],
+    "tanıklık": ["witness", "testify"], "dünya": ["world"], "kalp": ["heart"],
+    "yürek": ["heart"], "güç": ["power", "strength"], "zaman": ["time", "hour"],
+    "saat": ["hour"], "yıl": ["year"], "günahlar": ["sins"], "atalar": ["fathers"],
+    "atamız": ["father"], "yüz": ["face"], "el": ["hand"], "ses": ["voice"],
+    "ateş": ["fire"], "bulut": ["cloud"], "rüzgâr": ["wind"], "fırtına": ["storm"],
+    "yok": ["no", "not", "none"], "değil": ["not"], "var": ["is", "there"],
+    "daha": ["more"], "çok": ["many", "much"], "tüm": ["all"], "bütün": ["all", "whole"],
+    "büyük": ["greater", "great"], "küçük": ["little", "small"], "yine": ["again"],
+    "artık": ["now", "longer"], "şimdi": ["now"], "çünkü": ["for", "because"],
+    "ama": ["but"], "fakat": ["but"], "eğer": ["if"], "böylece": ["therefore", "thus"],
+    "aslında": ["although", "actually"], "kendi": ["himself", "own", "self"],
+    "onun": ["his", "her", "its"], "bana": ["me"], "sana": ["you"], "ona": ["him", "her"],
+    "sen": ["you"], "ben": ["i"], "biz": ["we"], "siz": ["you"], "onlar": ["they"],
+    "kim": ["who"], "ne": ["what"], "nasıl": ["how"], "neden": ["why"], "nereden": ["where"],
+    "kime": ["whom"], "hiç": ["no", "none"], "bir": ["one", "a"], "iki": ["two"],
+    "üç": ["three"], "dört": ["four"], "beş": ["five"], "altı": ["six"],
+    "on": ["ten"], "yedi": ["seven"], "hepsi": ["all"], "kadınım": ["woman"],
+    "suyu": ["water"], "suyunu": ["water"], "kuyusu": ["well"], "işleri": ["work", "deeds", "acts"],
+    "işi": ["work"], "sözü": ["word"], "yanıt": ["answered", "answer"],
+}
+
+_TR_SUFFIXES = (
+    "dılar", "diler", "tılar", "tiler", "dular", "düler", "tular", "tüler",
+    "ıyor", "iyor", "uyor", "üyor", "yorlar", "yor",
+    "lar", "ler", "ları", "leri", "ların", "lerin",
+    "ndan", "nden", "dan", "den", "tan", "ten",
+    "nın", "nin", "nun", "nün", "ın", "in", "un", "ün",
+    "yla", "yle", "la", "le", "sız", "siz", "suz", "süz",
+    "mış", "miş", "muş", "müş", "mak", "mek",
+    "dım", "dim", "dum", "düm", "dı", "di", "du", "dü", "tı", "ti", "tu", "tü",
+    "ya", "ye", "yı", "yi", "yu", "yü", "da", "de", "ta", "te",
+    "ım", "im", "um", "üm", "ız", "iz", "uz", "üz", "ip", "ıp", "up", "üp",
+    "sı", "si", "su", "sü", "arak", "erek", "ince", "ınca", "unca", "ünce",
+    "a", "e", "ı", "i", "u", "ü",
+)
+
+
+def _tr_candidates(tr_word: str, lang=None) -> List[str]:
+    out: List[str] = []
+    seen = set()
+
+    def push(w: str) -> None:
+        wl = w.strip().lower()
+        if wl and len(wl) >= 2 and wl not in seen:
+            seen.add(wl)
+            out.append(wl)
+
+    raw = tr_word.strip().strip(".,;:!?\"'“”‘’()[]–—")
+    if not raw:
+        return out
+    low = _tr_low(raw)
+    base = re.split(r"['’]", low, 1)[0]
+    stems = [low]
+    if base and base != low:
+        stems.append(base)
+    for st in list(stems):
+        for suf in _TR_SUFFIXES:
+            sl = _tr_low(suf)
+            if st.endswith(sl) and len(st) - len(sl) >= 2:
+                cand = st[: -len(sl)]
+                if cand not in stems:
+                    stems.append(cand)
+                soft = {"ğ": "k", "b": "p", "c": "ç", "d": "t"}
+                if cand[-1] in soft:
+                    alt = cand[:-1] + soft[cand[-1]]
+                    if alt not in stems:
+                        stems.append(alt)
+
+    for st in stems:
+        if st in _TR_BIBLE_TO_EN:
+            for en in _TR_BIBLE_TO_EN[st]:
+                push(en)
+
+    if lang is not None:
+        for st in stems[:4]:
+            if len(st) < 3:
+                continue
+            try:
+                hits = lang.lookup(st, limit=8)
+            except Exception:
+                hits = []
+            for direction, head, meaning, ins_w in hits:
+                if direction == "TR→EN" and (head == st or head.startswith(st)):
+                    for part in re.findall(r"[A-Za-z]{3,}", ins_w):
+                        push(part)
+                    for part in re.findall(r"[A-Za-z]{3,}", meaning[:80]):
+                        if part.lower() not in ("the", "and", "for", "with", "from", "into", "one"):
+                            push(part)
+            if len(out) >= 18:
+                break
+    return out
+
+
+def match_turkish_word_to_orig_group(
+    words_by_verse: List[Tuple[int, List[dict]]],
+    tr_word: str,
+    tr_idx: int,
+    tr_total: int,
+    lang=None,
+) -> Tuple[int, int]:
+    if not words_by_verse:
+        return 0, 0
+    cands = _tr_candidates(tr_word, lang=lang)
+    rel_tr = tr_idx / max(1, tr_total - 1) if tr_total > 1 else 0.0
+
+    flat: List[Tuple[int, int, dict]] = []
+    for vi, wlist in words_by_verse:
+        for wi, w in enumerate(wlist):
+            flat.append((vi, wi, w))
+    if not flat:
+        return words_by_verse[0][0], 0
+
+    best = (flat[0][0], flat[0][1])
+    best_score = -1
+    total_f = len(flat)
+
+    for g_idx, (vi, wi, w) in enumerate(flat):
+        score = 0
+        ctx_tokens = re.findall(r"[a-z]+", f"{w.get('eng_ctx', '')} {w.get('gloss', '')}".lower())
+        if cands and ctx_tokens:
+            for c_rank, cand in enumerate(cands):
+                bonus = max(0, 12 - c_rank)
+                if cand in ctx_tokens:
+                    score = max(score, 100 + bonus)
+                elif len(cand) >= 4 and any(
+                    t.startswith(cand[:4]) or cand.startswith(t[:4])
+                    for t in ctx_tokens
+                    if len(t) >= 4
+                ):
+                    score = max(score, 62 + bonus)
+                elif len(cand) >= 3 and any(cand in t or t in cand for t in ctx_tokens if len(t) >= 3):
+                    score = max(score, 35 + bonus)
+
+        rel_orig = g_idx / max(1, total_f - 1) if total_f > 1 else 0.0
+        pos_bonus = int((1.0 - abs(rel_tr - rel_orig)) * 12)
+        total_score = score + pos_bonus
+        if total_score > best_score:
+            best_score = total_score
+            best = (vi, wi)
+    return best
+
+
+def translate_gloss_to_tr(eng_gloss: str, lang=None) -> str:
+    if not eng_gloss or lang is None:
+        return ""
+    lang.load_dicts_if_needed()
+    pieces: List[str] = []
+    seen = set()
+    for seg in re.split(r"[;:,/]", eng_gloss):
+        w = re.sub(r"\([^)]*\)", "", seg).strip().lower()
+        if w.startswith("to "):
+            w = w[3:].strip()
+        if not w or not w.isascii() or len(w) < 2:
+            continue
+        vals = lang._en_tr.get(w, [])
+        if vals:
+            for v in vals[:2]:
+                first = v.split(",")[0].split(";")[0].strip()
+                if first and _tr_low(first) not in seen and len(first) <= 28:
+                    seen.add(_tr_low(first))
+                    pieces.append(first)
+        if len(pieces) >= 4:
+            break
+    return ", ".join(pieces)
+
+
 class ScholarStore:
     def __init__(self, db_path: str = SCHOLAR_DB_PATH) -> None:
         self.db_path = db_path
@@ -257,6 +473,10 @@ class ScholarStore:
         self._has_footnotes = False
         self._has_lexicon = False
         self._has_xrefs = False
+        self._translations: List[str] = []
+        self._has_tr_headings = False
+        self._has_tr_footnotes = False
+        self._has_tr_xrefs = False
         self._open()
 
     def _open(self) -> None:
@@ -264,6 +484,11 @@ class ScholarStore:
             try:
                 self.conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)
                 self.conn.row_factory = sqlite3.Row
+                self.conn.create_function(
+                    "TR_LOWER",
+                    1,
+                    lambda t: (t or "").replace("İ", "i").replace("I", "ı").lower(),
+                )
                 tables = {
                     r["name"]
                     for r in self.conn.execute(
@@ -288,6 +513,27 @@ class ScholarStore:
                         "xrefs" in tables
                         and self.conn.execute("SELECT 1 FROM xrefs LIMIT 1").fetchone() is not None
                     )
+                    self._translations = ["LSB"]
+                    if "translation_verses" in tables:
+                        trows = self.conn.execute(
+                            "SELECT DISTINCT trans FROM translation_verses ORDER BY trans ASC"
+                        ).fetchall()
+                        for tr_r in trows:
+                            code = (tr_r["trans"] or "").upper()
+                            if code and code not in self._translations:
+                                self._translations.append(code)
+                    self._has_tr_headings = (
+                        "translation_headings" in tables
+                        and self.conn.execute("SELECT 1 FROM translation_headings WHERE trans='TR' LIMIT 1").fetchone() is not None
+                    )
+                    self._has_tr_footnotes = (
+                        "translation_footnotes" in tables
+                        and self.conn.execute("SELECT 1 FROM translation_footnotes WHERE trans='TR' LIMIT 1").fetchone() is not None
+                    )
+                    self._has_tr_xrefs = (
+                        "translation_xrefs" in tables
+                        and self.conn.execute("SELECT 1 FROM translation_xrefs WHERE trans='TR' LIMIT 1").fetchone() is not None
+                    )
                     return
             except Exception:
                 self.conn = None
@@ -311,8 +557,16 @@ class ScholarStore:
                 except Exception:
                     pass
 
-    def status_summary(self) -> Tuple[bool, bool, bool, bool, bool]:
+    def status_summary(self, trans: str = "LSB") -> Tuple[bool, bool, bool, bool, bool]:
         has_bible = self.conn is not None or self._fallback_verses is not None
+        if (trans or "LSB").upper() == "TR":
+            return (
+                self.has_translation("TR"),
+                self._has_tr_headings,
+                self._has_tr_footnotes,
+                self._has_lexicon,
+                self._has_tr_xrefs or self._has_xrefs,
+            )
         return (
             has_bible,
             self._has_headings,
@@ -321,14 +575,32 @@ class ScholarStore:
             self._has_xrefs,
         )
 
-    def get_verses(self, start_bcv: int, end_bcv: int) -> List[dict]:
-        if self.conn is not None:
-            rows = self.conn.execute(
-                "SELECT bcv, book, chapter, verse, text FROM verses WHERE bcv BETWEEN ? AND ? ORDER BY bcv ASC",
-                (start_bcv, end_bcv),
-            ).fetchall()
-            return [dict(r) for r in rows]
+    def available_translations(self) -> List[str]:
+        if self._translations:
+            return list(self._translations)
         if self._fallback_verses is not None:
+            return ["LSB"]
+        return []
+
+    def has_translation(self, code: str) -> bool:
+        return (code or "").upper() in self.available_translations()
+
+    def get_verses(self, start_bcv: int, end_bcv: int, trans: str = "LSB") -> List[dict]:
+        tcode = (trans or "LSB").upper()
+        if self.conn is not None:
+            if tcode != "LSB" and tcode in self._translations:
+                rows = self.conn.execute(
+                    "SELECT bcv, book, chapter, verse, text FROM translation_verses WHERE trans = ? AND bcv BETWEEN ? AND ? ORDER BY bcv ASC",
+                    (tcode, start_bcv, end_bcv),
+                ).fetchall()
+                return [dict(r) for r in rows]
+            if tcode == "LSB":
+                rows = self.conn.execute(
+                    "SELECT bcv, book, chapter, verse, text FROM verses WHERE bcv BETWEEN ? AND ? ORDER BY bcv ASC",
+                    (start_bcv, end_bcv),
+                ).fetchall()
+                return [dict(r) for r in rows]
+        if tcode == "LSB" and self._fallback_verses is not None:
             return [
                 self._fallback_verses[k]
                 for k in sorted(self._fallback_verses)
@@ -336,7 +608,16 @@ class ScholarStore:
             ]
         return []
 
-    def get_headings(self, start_bcv: int, end_bcv: int) -> Dict[int, str]:
+    def get_headings(self, start_bcv: int, end_bcv: int, trans: str = "LSB") -> Dict[int, str]:
+        tcode = (trans or "LSB").upper()
+        if tcode != "LSB":
+            if self.conn is None or not self._has_tr_headings:
+                return {}
+            rows = self.conn.execute(
+                "SELECT bcv, title FROM translation_headings WHERE trans = ? AND bcv BETWEEN ? AND ?",
+                (tcode, start_bcv, end_bcv),
+            ).fetchall()
+            return {r["bcv"]: r["title"] for r in rows}
         if self.conn is None or not self._has_headings:
             return {}
         rows = self.conn.execute(
@@ -345,7 +626,19 @@ class ScholarStore:
         ).fetchall()
         return {r["bcv"]: r["title"] for r in rows}
 
-    def get_footnotes(self, start_bcv: int, end_bcv: int) -> Dict[int, List[str]]:
+    def get_footnotes(self, start_bcv: int, end_bcv: int, trans: str = "LSB") -> Dict[int, List[str]]:
+        tcode = (trans or "LSB").upper()
+        if tcode != "LSB":
+            if self.conn is None or not self._has_tr_footnotes:
+                return {}
+            rows = self.conn.execute(
+                "SELECT bcv, note FROM translation_footnotes WHERE trans = ? AND bcv BETWEEN ? AND ? ORDER BY id ASC",
+                (tcode, start_bcv, end_bcv),
+            ).fetchall()
+            out_tr: Dict[int, List[str]] = {}
+            for r in rows:
+                out_tr.setdefault(r["bcv"], []).append(r["note"])
+            return out_tr
         if self.conn is None or not self._has_footnotes:
             return {}
         rows = self.conn.execute(
@@ -395,44 +688,124 @@ class ScholarStore:
         ).fetchone()
         return dict(row) if row else None
 
-    def get_cross_refs(self, bcv: int, limit: int = 30) -> List[dict]:
-        if self.conn is None or not self._has_xrefs:
+    def get_cross_refs(self, bcv: int, limit: int = 30, trans: str = "LSB") -> List[dict]:
+        if self.conn is None:
             return []
-        rows = self.conn.execute(
-            "SELECT to_start_bcv, to_end_bcv, to_label, votes FROM xrefs WHERE from_bcv = ? ORDER BY votes DESC LIMIT ?",
-            (bcv, limit),
-        ).fetchall()
-        results = []
-        for r in rows:
-            d = dict(r)
-            preview_rows = self.get_verses(
-                d["to_start_bcv"], min(d["to_end_bcv"], d["to_start_bcv"] + 2)
-            )
-            d["preview"] = " ".join(v["text"] for v in preview_rows)
-            results.append(d)
+        tcode = (trans or "LSB").upper()
+        lang = "tr" if tcode == "TR" else "en"
+        results: List[dict] = []
+        seen = set()
+
+        def _preview(sb: int, eb: int) -> str:
+            p_rows = self.get_verses(sb, min(eb, sb + 2), trans=tcode)
+            dedup: List[str] = []
+            for pv in p_rows:
+                if not dedup or pv["text"] != dedup[-1]:
+                    dedup.append(pv["text"])
+            return " ".join(dedup)
+
+        if tcode != "LSB" and self._has_tr_xrefs:
+            t_rows = self.conn.execute(
+                "SELECT to_start_bcv, to_end_bcv, to_label FROM translation_xrefs WHERE trans = ? AND from_bcv = ? ORDER BY id ASC LIMIT ?",
+                (tcode, bcv, limit),
+            ).fetchall()
+            for r in t_rows:
+                sb, eb = r["to_start_bcv"], r["to_end_bcv"]
+                if (sb, eb) in seen:
+                    continue
+                seen.add((sb, eb))
+                results.append(
+                    {
+                        "to_start_bcv": sb,
+                        "to_end_bcv": eb,
+                        "to_label": r["to_label"] or format_range(sb, eb, short=True, lang=lang),
+                        "votes": -1,
+                        "preview": _preview(sb, eb),
+                    }
+                )
+
+        if self._has_xrefs and len(results) < limit:
+            rows = self.conn.execute(
+                "SELECT to_start_bcv, to_end_bcv, to_label, votes FROM xrefs WHERE from_bcv = ? ORDER BY votes DESC LIMIT ?",
+                (bcv, limit),
+            ).fetchall()
+            for r in rows:
+                sb, eb = r["to_start_bcv"], r["to_end_bcv"]
+                if (sb, eb) in seen:
+                    continue
+                seen.add((sb, eb))
+                lbl = (
+                    format_range(sb, eb, short=True, lang=lang)
+                    if lang == "tr"
+                    else r["to_label"]
+                )
+                results.append(
+                    {
+                        "to_start_bcv": sb,
+                        "to_end_bcv": eb,
+                        "to_label": lbl,
+                        "votes": r["votes"],
+                        "preview": _preview(sb, eb),
+                    }
+                )
+                if len(results) >= limit:
+                    break
         return results
 
-    def search(self, query: str, limit: int = 60) -> List[Tuple[int, str, str]]:
+    def search(self, query: str, limit: int = 60, trans: str = "LSB") -> List[Tuple[int, str, str]]:
         q = query.strip()
         if not q:
             return []
+        tcode = (trans or "LSB").upper()
+        lang = "tr" if tcode == "TR" else "en"
         if re.match(r"^[GHgh]\d{1,5}[A-Za-z]?$", q) and self.conn is not None and self._has_lexicon:
             code = q.upper()
             base = re.sub(r"[A-Z]+$", "", code)
-            rows = self.conn.execute(
-                """
-                SELECT DISTINCT v.bcv, v.text
-                FROM words w
-                JOIN verses v ON v.bcv = w.bcv
-                WHERE w.strongs = ? OR w.strongs LIKE ?
-                ORDER BY v.bcv ASC
-                LIMIT ?
-                """,
-                (code, base + "%", limit),
-            ).fetchall()
-            return [(r["bcv"], format_bcv(r["bcv"]), r["text"]) for r in rows]
+            if tcode != "LSB" and tcode in self._translations:
+                rows = self.conn.execute(
+                    """
+                    SELECT DISTINCT v.bcv, v.text
+                    FROM words w
+                    JOIN translation_verses v ON v.bcv = w.bcv AND v.trans = ?
+                    WHERE w.strongs = ? OR w.strongs LIKE ?
+                    ORDER BY v.bcv ASC
+                    LIMIT ?
+                    """,
+                    (tcode, code, base + "%", limit),
+                ).fetchall()
+            else:
+                rows = self.conn.execute(
+                    """
+                    SELECT DISTINCT v.bcv, v.text
+                    FROM words w
+                    JOIN verses v ON v.bcv = w.bcv
+                    WHERE w.strongs = ? OR w.strongs LIKE ?
+                    ORDER BY v.bcv ASC
+                    LIMIT ?
+                    """,
+                    (code, base + "%", limit),
+                ).fetchall()
+            return [(r["bcv"], format_bcv(r["bcv"], lang=lang), r["text"]) for r in rows]
 
         if self.conn is not None:
+            if tcode != "LSB" and tcode in self._translations:
+                ql = q.replace("İ", "i").replace("I", "ı").lower()
+                escaped = ql.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                rows = self.conn.execute(
+                    "SELECT bcv, text FROM translation_verses WHERE trans = ? AND TR_LOWER(text) LIKE ? ESCAPE '\\' ORDER BY bcv ASC LIMIT ?",
+                    (tcode, f"%{escaped}%", limit * 2),
+                ).fetchall()
+                out_tr = []
+                last_sig = None
+                for r in rows:
+                    sig = (r["bcv"] // 1000, r["text"])
+                    if sig == last_sig:
+                        continue
+                    last_sig = sig
+                    out_tr.append((r["bcv"], format_bcv(r["bcv"], lang=lang), r["text"]))
+                    if len(out_tr) >= limit:
+                        break
+                return out_tr
             escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             rows = self.conn.execute(
                 "SELECT bcv, text FROM verses WHERE text LIKE ? ESCAPE '\\' ORDER BY bcv ASC LIMIT ?",
@@ -452,11 +825,23 @@ class ScholarStore:
             return out
         return []
 
-    def adjacent_chapter(self, current_bcv: int, delta: int) -> Tuple[int, int]:
+    def adjacent_chapter(self, current_bcv: int, delta: int, trans: str = "LSB") -> Tuple[int, int]:
         book, chap, _ = split_bcv(current_bcv)
         target_chap = chap + delta
+        tcode = (trans or "LSB").upper()
         if self.conn is not None:
-            if delta > 0:
+            if tcode != "LSB" and tcode in self._translations:
+                if delta > 0:
+                    row = self.conn.execute(
+                        "SELECT book, chapter FROM translation_verses WHERE trans = ? AND bcv > ? ORDER BY bcv ASC LIMIT 1",
+                        (tcode, make_bcv(book, chap, 999)),
+                    ).fetchone()
+                else:
+                    row = self.conn.execute(
+                        "SELECT book, chapter FROM translation_verses WHERE trans = ? AND bcv < ? ORDER BY bcv DESC LIMIT 1",
+                        (tcode, make_bcv(book, chap, 1)),
+                    ).fetchone()
+            elif delta > 0:
                 row = self.conn.execute(
                     "SELECT book, chapter FROM verses WHERE bcv > ? ORDER BY bcv ASC LIMIT 1",
                     (make_bcv(book, chap, 999),),
@@ -472,16 +857,23 @@ class ScholarStore:
         target_chap = max(1, target_chap)
         return make_bcv(book, target_chap, 1), make_bcv(book, target_chap, 999)
 
-    def is_full_chapter(self, start_bcv: int, end_bcv: int) -> bool:
+    def is_full_chapter(self, start_bcv: int, end_bcv: int, trans: str = "LSB") -> bool:
         sb, sc, sv = split_bcv(start_bcv)
         eb, ec, _ = split_bcv(end_bcv)
         if sb != eb or sc != ec or sv != 1:
             return False
+        tcode = (trans or "LSB").upper()
         if self.conn is not None:
-            row = self.conn.execute(
-                "SELECT MAX(bcv) AS max_bcv FROM verses WHERE book = ? AND chapter = ?",
-                (sb, sc),
-            ).fetchone()
+            if tcode != "LSB" and tcode in self._translations:
+                row = self.conn.execute(
+                    "SELECT MAX(bcv) AS max_bcv FROM translation_verses WHERE trans = ? AND book = ? AND chapter = ?",
+                    (tcode, sb, sc),
+                ).fetchone()
+            else:
+                row = self.conn.execute(
+                    "SELECT MAX(bcv) AS max_bcv FROM verses WHERE book = ? AND chapter = ?",
+                    (sb, sc),
+                ).fetchone()
             return bool(row and row["max_bcv"] == end_bcv)
         if self._fallback_verses is not None:
             ch_bcvs = [k for k in self._fallback_verses if k // 1000 == start_bcv // 1000]

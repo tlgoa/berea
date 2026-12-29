@@ -505,5 +505,355 @@ def build_scholar_db() -> None:
     print(f"\nDone! Reference database ready at {SCHOLAR_DB}")
 
 
+
+
+TURKISH_SOURCES = (
+    ("Kutsal Kitap (getBible)", "https://api.getbible.net/v2/turkish.json"),
+    ("Yorumsuz Türkçe Çeviri", "https://raw.githubusercontent.com/thiagobodruk/bible/master/json/tr_ytc.json"),
+)
+
+
+def _clean_tr_verse(raw: object) -> str:
+    txt = html.unescape(re.sub(r"<[^>]+>", " ", str(raw or "")))
+    txt = re.sub(r"\s+", " ", txt).strip()
+    return re.sub(r"\s+([,;:.!?])", r"\1", txt)
+
+
+def _parse_turkish_json(data) -> List[Tuple[str, int, int, int, int, str]]:
+    rows: List[Tuple[str, int, int, int, int, str]] = []
+    # Shape A: getBible v2 envelope {"books": [{"nr": 1, "chapters": [{"chapter": 1, "verses": [{"verse": 1, "text": "..."}]}]}]}
+    if isinstance(data, dict) and isinstance(data.get("books"), list):
+        for b_idx, b_obj in enumerate(data["books"]):
+            book = int(b_obj.get("nr") or b_obj.get("book") or (b_idx + 1))
+            if not (1 <= book <= 66):
+                continue
+            for c_idx, c_obj in enumerate(b_obj.get("chapters", [])):
+                chap = int(c_obj.get("chapter") or (c_idx + 1))
+                if chap < 1:
+                    continue
+                for v_obj in c_obj.get("verses", []):
+                    verse = int(v_obj.get("verse") or 0)
+                    if not (1 <= verse < 1000):
+                        continue
+                    txt = _clean_tr_verse(v_obj.get("text", ""))
+                    if txt:
+                        rows.append(("TR", make_bcv(book, chap, verse), book, chap, verse, txt))
+        return rows
+
+    # Shape B: thiagobodruk [{"abbrev": "gn", "chapters": [["v1", "v2"], ...]}]
+    if isinstance(data, list) and data and isinstance(data[0], dict) and "chapters" in data[0]:
+        for b_idx, b_obj in enumerate(data[:66]):
+            book = b_idx + 1
+            for c_idx, ch_verses in enumerate(b_obj.get("chapters", [])):
+                chap = c_idx + 1
+                if not isinstance(ch_verses, list):
+                    continue
+                for v_idx, v_txt in enumerate(ch_verses):
+                    verse = v_idx + 1
+                    if not (1 <= verse < 1000):
+                        continue
+                    txt = _clean_tr_verse(v_txt)
+                    if txt:
+                        rows.append(("TR", make_bcv(book, chap, verse), book, chap, verse, txt))
+        return rows
+
+    # Shape C: flat Bolls-style [{"book": 1, "chapter": 1, "verse": 1, "text": "..."}]
+    if isinstance(data, list):
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            book = int(item.get("book") or 0)
+            chap = int(item.get("chapter") or 0)
+            verse = int(item.get("verse") or 0)
+            if not (1 <= book <= 66 and chap >= 1 and 1 <= verse < 1000):
+                continue
+            txt = _clean_tr_verse(item.get("text", ""))
+            if txt:
+                rows.append(("TR", make_bcv(book, chap, verse), book, chap, verse, txt))
+    return rows
+
+
+
+TURNTB_URL = "https://crosswire.org/ftpmirror/pub/sword/packages/rawzip/TurNTB.zip"
+
+
+def _strip_osis_tags(raw: str) -> str:
+    txt = re.sub(r"<index\b[^>]*/>", "", raw)
+    txt = re.sub(r"<index\b[^>]*>.*?</index>", "", txt, flags=re.S)
+    txt = re.sub(r"<[^>]+>", " ", txt)
+    txt = html.unescape(txt)
+    txt = re.sub(r"\s+", " ", txt).strip()
+    return re.sub(r"\s+([,;:.!?])", r"\1", txt)
+
+
+def _parse_tr_xref_token(tok: str, default_book: int = 0) -> Optional[Tuple[int, int, str]]:
+    s = tok.strip().strip(".,;")
+    if not s:
+        return None
+    s = s.replace("–", "-").replace("—", "-")
+    m = re.match(
+        r"^([1-3]?\s*\.?\s*[A-Za-z\u00C0-\u024F]+)\s*\.?\s*(\d+(?::\d+)?(?:\s*-\s*\d+(?::\d+)?)?)$",
+        s,
+    )
+    if not m:
+        return None
+    b_tok, ref_part = m.group(1), m.group(2).strip()
+    bid = resolve_book(b_tok)
+    if not bid:
+        return None
+    from .books import parse_range as _pr
+    parsed = _pr(f"{b_tok} {ref_part}")
+    if parsed:
+        sb, eb, _ = parsed
+        return sb, eb, format_range(sb, eb, short=True, lang="tr")
+    return None
+
+
+def _parse_turntb_osis_imp(imp_text: str):
+    verse_rows: List[Tuple[str, int, int, int, int, str]] = []
+    heading_rows: List[Tuple[str, int, str]] = []
+    footnote_rows: List[Tuple[str, int, str]] = []
+    xref_rows: List[Tuple[str, int, int, int, str]] = []
+
+    blocks = imp_text.split("$$$")
+    last_heading_sig = None
+    last_fn_set = set()
+    last_xr_set = set()
+    last_ch_txt = None
+
+    for blk in blocks[1:]:
+        if "\n" not in blk:
+            continue
+        key, body = blk.split("\n", 1)
+        key = key.strip()
+        m_key = re.match(r"^(.+?)\s+(\d+):(\d+)$", key)
+        if not m_key:
+            continue
+        b_name, c_s, v_s = m_key.groups()
+        chap, verse = int(c_s), int(v_s)
+        if chap < 1 or verse < 1 or verse >= 1000:
+            continue
+        bid = resolve_book(b_name)
+        if not bid:
+            continue
+        bcv = make_bcv(bid, chap, verse)
+
+        titles = []
+        for raw_t in re.findall(r"<title\b[^>]*>(.*?)</title>", body, flags=re.S):
+            ct = _strip_osis_tags(raw_t)
+            if ct and ct not in titles:
+                titles.append(ct)
+
+        notes_fn = []
+        notes_xr = []
+        for attrs, inner in re.findall(r"<note\b([^>]*)>(.*?)</note>", body, flags=re.S):
+            if 'type="crossReference"' in attrs or "crossReference" in attrs:
+                cleaned_inner = re.sub(
+                    r'<reference\b[^>]*type="annotateRef"[^>]*>.*?</reference>',
+                    "",
+                    inner,
+                    flags=re.S,
+                )
+                refs = re.findall(r"<reference\b[^>]*>(.*?)</reference>", cleaned_inner, flags=re.S)
+                ref_text = "; ".join(refs) if refs else _strip_osis_tags(cleaned_inner)
+                for chunk in re.split(r"[;]", ref_text):
+                    chunk = _strip_osis_tags(chunk)
+                    parsed = _parse_tr_xref_token(chunk, default_book=bid)
+                    if parsed:
+                        notes_xr.append(parsed)
+            else:
+                cfn = _strip_osis_tags(inner)
+                if cfn:
+                    notes_fn.append(cfn)
+
+        vbody = re.sub(r"<title\b[^>]*>.*?</title>", "", body, flags=re.S)
+        vbody = re.sub(r"<note\b[^>]*>.*?</note>", "", vbody, flags=re.S)
+        vtext = _strip_osis_tags(vbody)
+        if not vtext:
+            continue
+
+        is_dup_merged = (last_ch_txt == (bid, chap, vtext))
+        last_ch_txt = (bid, chap, vtext)
+
+        verse_rows.append(("TR", bcv, bid, chap, verse, vtext))
+
+        if titles and not is_dup_merged:
+            h_str = " — ".join(titles)
+            if (bid, chap, h_str) != last_heading_sig:
+                heading_rows.append(("TR", bcv, h_str))
+                last_heading_sig = (bid, chap, h_str)
+
+        if notes_fn and not is_dup_merged:
+            fn_sig = (bid, chap, tuple(notes_fn))
+            if fn_sig not in last_fn_set:
+                last_fn_set.add(fn_sig)
+                for fn in notes_fn:
+                    footnote_rows.append(("TR", bcv, fn))
+
+        if notes_xr and not is_dup_merged:
+            xr_sig = (bid, chap, tuple((x[0], x[1]) for x in notes_xr))
+            if xr_sig not in last_xr_set:
+                last_xr_set.add(xr_sig)
+                for sb, eb, lbl in notes_xr:
+                    xref_rows.append(("TR", bcv, sb, eb, lbl))
+
+    return verse_rows, heading_rows, footnote_rows, xref_rows
+
+
+def _install_turntb_sword() -> Optional[Tuple[str, list, list, list, list]]:
+    if not shutil.which("mod2imp"):
+        return None
+    sword_dir = os.path.join(RAW_DIR, "turntb")
+    os.makedirs(sword_dir, mode=0o700, exist_ok=True)
+    zp = os.path.join(RAW_DIR, "TurNTB.zip")
+    if not os.path.isfile(zp):
+        print("-> Downloading official CrossWire TurNTB (Kutsal Kitap Yeni Çeviri 2009/2013)...")
+        if not _download(TURNTB_URL, zp):
+            print("   Warning: failed to download TurNTB.zip")
+            return None
+    if not os.path.isdir(os.path.join(sword_dir, "mods.d")):
+        with zipfile.ZipFile(zp) as z:
+            z.extractall(sword_dir)
+    print("-> Extracting OSIS text, headings, footnotes & cross-references via mod2imp...")
+    env = dict(os.environ, SWORD_PATH=sword_dir)
+    imp_out = subprocess.check_output(["mod2imp", "TurNTB"], env=env).decode("utf-8", errors="replace")
+    vs, hs, fns, xrs = _parse_turntb_osis_imp(imp_out)
+    if len(vs) < 20000:
+        return None
+    return "Kutsal Kitap Yeni Çeviri (TurNTB 2.1.1)", vs, hs, fns, xrs
+
+
+def install_turkish_bible(tr_file: Optional[str] = None) -> int:
+    os.makedirs(BEREA_DIR, mode=0o700, exist_ok=True)
+    os.makedirs(RAW_DIR, mode=0o700, exist_ok=True)
+    chosen_name = "Turkish Bible"
+    rows: List[Tuple[str, int, int, int, int, str]] = []
+    heading_rows: List[Tuple[str, int, str]] = []
+    footnote_rows: List[Tuple[str, int, str]] = []
+    xref_rows: List[Tuple[str, int, int, int, str]] = []
+
+    if tr_file:
+        src_path = os.path.expanduser(tr_file)
+        if not os.path.isfile(src_path):
+            raise FileNotFoundError(f"Turkish Bible JSON not found: {src_path}")
+        print(f"-> Loading Turkish Bible from {src_path}...")
+        with open(src_path, "r", encoding="utf-8-sig") as f:
+            data = json.load(f)
+        rows = _parse_turkish_json(data)
+        chosen_name = os.path.basename(src_path)
+    else:
+        turntb = _install_turntb_sword()
+        if turntb is not None:
+            chosen_name, rows, heading_rows, footnote_rows, xref_rows = turntb
+        else:
+            if not shutil.which("mod2imp"):
+                print("   Tip: install 'libsword-utils' (mod2imp) for authentic TurNTB headings, footnotes & cross-refs.")
+            for label, url in TURKISH_SOURCES:
+                print(f"-> Downloading Turkish Bible: {label}...")
+                dest = os.path.join(RAW_DIR, "turkish_bible.json")
+                if not _download(url, dest):
+                    print(f"   Could not fetch {url}; trying next source...")
+                    continue
+                try:
+                    with open(dest, "r", encoding="utf-8-sig") as f:
+                        data = json.load(f)
+                    cand = _parse_turkish_json(data)
+                    if len(cand) >= 20000:
+                        rows = cand
+                        chosen_name = label
+                        break
+                    print(f"   Source returned only {len(cand)} verses; trying next source...")
+                except Exception as exc:
+                    print(f"   Could not parse {label}: {exc}")
+
+    if not rows:
+        raise RuntimeError(
+            "Failed to load a Turkish Bible translation. "
+            "You can pass a local JSON file with: berea --setup-tr --tr-file /path/to/tr.json"
+        )
+
+    conn = sqlite3.connect(SCHOLAR_DB)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS translations (
+                code TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                lang TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS translation_verses (
+                trans TEXT NOT NULL,
+                bcv INTEGER NOT NULL,
+                book INTEGER NOT NULL,
+                chapter INTEGER NOT NULL,
+                verse INTEGER NOT NULL,
+                text TEXT NOT NULL,
+                PRIMARY KEY (trans, bcv)
+            );
+            CREATE TABLE IF NOT EXISTS translation_headings (
+                trans TEXT NOT NULL,
+                bcv INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                PRIMARY KEY (trans, bcv)
+            );
+            CREATE TABLE IF NOT EXISTS translation_footnotes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                trans TEXT NOT NULL,
+                bcv INTEGER NOT NULL,
+                note TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS translation_xrefs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                trans TEXT NOT NULL,
+                from_bcv INTEGER NOT NULL,
+                to_start_bcv INTEGER NOT NULL,
+                to_end_bcv INTEGER NOT NULL,
+                to_label TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_trans_verses_bcv ON translation_verses(trans, bcv);
+            CREATE INDEX IF NOT EXISTS idx_trans_headings_bcv ON translation_headings(trans, bcv);
+            CREATE INDEX IF NOT EXISTS idx_trans_footnotes_bcv ON translation_footnotes(trans, bcv);
+            CREATE INDEX IF NOT EXISTS idx_trans_xrefs_from ON translation_xrefs(trans, from_bcv);
+            """
+        )
+        conn.execute("DELETE FROM translation_verses WHERE trans = 'TR'")
+        conn.execute("DELETE FROM translation_headings WHERE trans = 'TR'")
+        conn.execute("DELETE FROM translation_footnotes WHERE trans = 'TR'")
+        conn.execute("DELETE FROM translation_xrefs WHERE trans = 'TR'")
+        conn.execute(
+            "INSERT OR REPLACE INTO translations (code, name, lang) VALUES ('TR', ?, 'tr')",
+            (chosen_name,),
+        )
+        conn.executemany(
+            "INSERT OR REPLACE INTO translation_verses (trans, bcv, book, chapter, verse, text) VALUES (?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+        if heading_rows:
+            conn.executemany(
+                "INSERT OR REPLACE INTO translation_headings (trans, bcv, title) VALUES (?, ?, ?)",
+                heading_rows,
+            )
+        if footnote_rows:
+            conn.executemany(
+                "INSERT INTO translation_footnotes (trans, bcv, note) VALUES (?, ?, ?)",
+                footnote_rows,
+            )
+        if xref_rows:
+            conn.executemany(
+                "INSERT INTO translation_xrefs (trans, from_bcv, to_start_bcv, to_end_bcv, to_label) VALUES (?, ?, ?, ?, ?)",
+                xref_rows,
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    print(f"\nDone! Installed {chosen_name} into {SCHOLAR_DB}:")
+    print(f"   Verses:           {len(rows):,}")
+    print(f"   Section headings: {len(heading_rows):,}")
+    print(f"   Footnotes:        {len(footnote_rows):,}")
+    print(f"   Cross-references: {len(xref_rows):,}")
+    print("Launch 'berea' and press 'L' anytime to toggle LSB <-> TR (separate notes_tr notebook).")
+    return len(rows)
+
 if __name__ == "__main__":
     build_scholar_db()

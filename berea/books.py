@@ -100,6 +100,83 @@ _EXTRA_CODES = {
 _ALIAS_MAP.update(_EXTRA_CODES)
 
 
+def _tr_lower(text: str) -> str:
+    return text.replace("İ", "i").replace("I", "ı").lower()
+
+
+TR_BOOK_NAMES: Dict[int, str] = {
+    1: "Yaratılış", 2: "Mısır'dan Çıkış", 3: "Levililer", 4: "Çölde Sayım",
+    5: "Yasa'nın Tekrarı", 6: "Yeşu", 7: "Hakimler", 8: "Rut",
+    9: "1. Samuel", 10: "2. Samuel", 11: "1. Krallar", 12: "2. Krallar",
+    13: "1. Tarihler", 14: "2. Tarihler", 15: "Ezra", 16: "Nehemya",
+    17: "Ester", 18: "Eyüp", 19: "Mezmurlar", 20: "Özdeyişler",
+    21: "Vaiz", 22: "Ezgiler Ezgisi", 23: "Yeşaya", 24: "Yeremya",
+    25: "Ağıtlar", 26: "Hezekiel", 27: "Daniel", 28: "Hoşea",
+    29: "Yoel", 30: "Amos", 31: "Ovadya", 32: "Yunus",
+    33: "Mika", 34: "Nahum", 35: "Habakkuk", 36: "Sefanya",
+    37: "Hagay", 38: "Zekeriya", 39: "Malaki",
+    40: "Matta", 41: "Markos", 42: "Luka", 43: "Yuhanna",
+    44: "Elçilerin İşleri", 45: "Romalılar", 46: "1. Korintliler", 47: "2. Korintliler",
+    48: "Galatyalılar", 49: "Efesliler", 50: "Filipililer", 51: "Koloseliler",
+    52: "1. Selanikliler", 53: "2. Selanikliler", 54: "1. Timoteos", 55: "2. Timoteos",
+    56: "Titus", 57: "Filimon", 58: "İbraniler", 59: "Yakup",
+    60: "1. Petrus", 61: "2. Petrus", 62: "1. Yuhanna", 63: "2. Yuhanna",
+    64: "3. Yuhanna", 65: "Yahuda", 66: "Vahiy",
+}
+
+TR_BOOK_SHORT: Dict[int, str] = {
+    1: "Yar", 2: "Çık", 3: "Lev", 4: "Say", 5: "Yas", 6: "Yeşu", 7: "Hak", 8: "Rut",
+    9: "1Sa", 10: "2Sa", 11: "1Kr", 12: "2Kr", 13: "1Ta", 14: "2Ta", 15: "Ezr", 16: "Neh",
+    17: "Est", 18: "Eyü", 19: "Mez", 20: "Özd", 21: "Vaiz", 22: "Ezg", 23: "Yeş", 24: "Yer",
+    25: "Ağıt", 26: "Hez", 27: "Dan", 28: "Hoş", 29: "Yoel", 30: "Amo", 31: "Ova", 32: "Yun",
+    33: "Mik", 34: "Nah", 35: "Hab", 36: "Sef", 37: "Hag", 38: "Zek", 39: "Mal",
+    40: "Mat", 41: "Mar", 42: "Luk", 43: "Yuh", 44: "Elç", 45: "Rom", 46: "1Ko", 47: "2Ko",
+    48: "Gal", 49: "Efe", 50: "Flp", 51: "Kol", 52: "1Se", 53: "2Se", 54: "1Ti", 55: "2Ti",
+    56: "Tit", 57: "Flm", 58: "İbr", 59: "Yak", 60: "1Pe", 61: "2Pe", 62: "1Yu", 63: "2Yu",
+    64: "3Yu", 65: "Yah", 66: "Vah",
+}
+
+_TR_EXTRA_ALIASES = {
+    "yaratilis": 1, "tekvin": 1, "yar": 1,
+    "cikis": 2, "misirdan cikis": 2, "misir'dan cikis": 2, "çıkış": 2, "çık": 2,
+    "levililer": 3, "colde sayim": 4, "sayim": 4, "çölde sayım": 4, "say": 4,
+    "yasanin tekrari": 5, "tesniye": 5, "yas": 5, "yesu": 6, "hakimler": 7,
+    "1samuel": 9, "2samuel": 10, "1krallar": 11, "2krallar": 12,
+    "1tarihler": 13, "2tarihler": 14, "eyup": 18, "mezmur": 19, "mez": 19,
+    "zebur": 19, "ozdeyisler": 20, "ozd": 20, "ezgiler": 22, "yesaya": 23,
+    "isaya": 23, "işaya": 23, "yeremya": 24, "agitlar": 25, "hez": 26,
+    "hezekiel": 26, "hosea": 28, "ovadya": 31, "yunus": 32, "sefanya": 36,
+    "zekeriya": 38, "markos": 41, "yuhanna": 43, "yuh": 43,
+    "elcilerin isleri": 44, "elc": 44, "elçilerin işleri": 44, "romalilar": 45,
+    "1korintliler": 46, "1kor": 46, "2korintliler": 47, "2kor": 47,
+    "galatyalilar": 48, "efesliler": 49, "filipililer": 50, "koloseliler": 51,
+    "1selanikliler": 52, "2selanikliler": 53, "1timoteos": 54, "2timoteos": 55,
+    "filimon": 57, "ibraniler": 58, "ibr": 58, "yakup": 59, "1petrus": 60,
+    "2petrus": 61, "1yuhanna": 62, "2yuhanna": 63, "3yuhanna": 64, "yahuda": 65,
+    "vahiy": 66, "vah": 66, "va": 66, "yu": 43, "ef": 49, "yoe": 29,
+    "ağı": 25, "agi": 25, "vai": 21, "ezg": 22, "yş": 6, "ys": 6, "yeşu": 6,
+    "yeş": 23, "yes": 23, "yşa": 23, "ysa": 23, "yşu": 6, "ysu": 6, "mıs": 2, "mis": 2, "1yu": 62, "2yu": 63, "3yu": 64,
+    "1se": 52, "2se": 53, "1ti": 54, "2ti": 55, "1pe": 60, "2pe": 61,
+    "1ta": 13, "2ta": 14, "1kr": 11, "2kr": 12, "1sa": 9, "2sa": 10,
+    "1ko": 46, "2ko": 47, "flp": 50, "flm": 57, "kol": 51, "gal": 48,
+    "tit": 56, "mal": 39, "hag": 37, "hab": 35, "nah": 34, "mik": 33,
+    "zek": 38, "rut": 8, "est": 17, "ezr": 15, "neh": 16, "dan": 27,
+    "amo": 30, "ova": 31, "yun": 32, "sef": 36, "yer": 24, "hak": 7,
+    "lev": 3, "mat": 40, "mar": 41, "luk": 42, "rom": 45, "yak": 59,
+    "yah": 65, "hoş": 28, "hos": 28, "eyü": 18, "eyu": 18, "özd": 20,
+    "elç": 44, "çık": 2, "say": 4, "yas": 5, "hez": 26, "ibr": 58, "İbr": 58,
+}
+
+for _bid, _tname in TR_BOOK_NAMES.items():
+    _tl = _tr_lower(_tname)
+    _ALIAS_MAP[_tl] = _bid
+    _ALIAS_MAP[_tl.replace(" ", "").replace(".", "").replace("'", "")] = _bid
+for _alias, _bid in _TR_EXTRA_ALIASES.items():
+    _al = _tr_lower(_alias)
+    _ALIAS_MAP[_al] = _bid
+    _ALIAS_MAP[_al.replace(" ", "").replace(".", "").replace("'", "")] = _bid
+
+
 def make_bcv(book: int, chapter: int, verse: int) -> int:
     return book * 1_000_000 + chapter * 1_000 + verse
 
@@ -112,16 +189,21 @@ def split_bcv(bcv: int) -> Tuple[int, int, int]:
     return book, chap, verse
 
 
-def format_bcv(bcv: int, short: bool = False) -> str:
+def _book_name(bid: int, short: bool = False, lang: str = "en") -> str:
+    if lang == "tr":
+        return TR_BOOK_SHORT.get(bid, f"Kitap{bid}") if short else TR_BOOK_NAMES.get(bid, f"Kitap{bid}")
+    return ID_TO_SHORT.get(bid, f"Book{bid}") if short else BOOK_BY_ID.get(bid, f"Book{bid}")
+
+
+def format_bcv(bcv: int, short: bool = False, lang: str = "en") -> str:
     b, c, v = split_bcv(bcv)
-    name = ID_TO_SHORT.get(b, f"Book{b}") if short else BOOK_BY_ID.get(b, f"Book{b}")
-    return f"{name} {c}:{v}"
+    return f"{_book_name(b, short=short, lang=lang)} {c}:{v}"
 
 
-def format_range(start_bcv: int, end_bcv: int, short: bool = False) -> str:
+def format_range(start_bcv: int, end_bcv: int, short: bool = False, lang: str = "en") -> str:
     sb, sc, sv = split_bcv(start_bcv)
     eb, ec, ev = split_bcv(end_bcv)
-    name = ID_TO_SHORT.get(sb, f"Book{sb}") if short else BOOK_BY_ID.get(sb, f"Book{sb}")
+    name = _book_name(sb, short=short, lang=lang)
     if sb == eb:
         if sc == ec:
             if sv == 1 and ev >= 999:
@@ -132,25 +214,43 @@ def format_range(start_bcv: int, end_bcv: int, short: bool = False) -> str:
         if sv == 1 and ev >= 999:
             return f"{name} {sc}-{ec}"
         return f"{name} {sc}:{sv}-{ec}:{ev}"
-    ename = ID_TO_SHORT.get(eb, f"Book{eb}") if short else BOOK_BY_ID.get(eb, f"Book{eb}")
+    ename = _book_name(eb, short=short, lang=lang)
     return f"{name} {sc}:{sv}-{ename} {ec}:{ev}"
 
 
+_ROMAN_PREFIX = {"iii": "3", "ııı": "3", "ii": "2", "ıı": "2", "i": "1", "ı": "1"}
+_LONG_BOOK_ALIASES = {
+    "revelation of john": 66,
+    "song of songs": 22,
+    "psalm": 19,
+}
+
+
 def resolve_book(token: str) -> Optional[int]:
-    cleaned = re.sub(r"[.\s]+", " ", token.strip().lower())
+    cleaned = re.sub(r"[.\s]+", " ", _tr_lower(token.strip())).strip()
+    if cleaned in _LONG_BOOK_ALIASES:
+        return _LONG_BOOK_ALIASES[cleaned]
+    m_rom = re.match(r"^(iii|ııı|ii|ıı|i|ı)\s+(.+)$", cleaned)
+    if m_rom:
+        cleaned = f"{_ROMAN_PREFIX[m_rom.group(1)]} {m_rom.group(2)}"
     if cleaned in _ALIAS_MAP:
         return _ALIAS_MAP[cleaned]
-    compact = cleaned.replace(" ", "")
+    compact = cleaned.replace(" ", "").replace("'", "")
     if compact in _ALIAS_MAP:
         return _ALIAS_MAP[compact]
-    # Unique prefix match
-    matches = [bid for bid, name, _, _ in BOOKS if name.lower().startswith(cleaned)]
+    # Unique prefix match (English + Turkish names)
+    matches = [
+        bid
+        for bid, name, _, _ in BOOKS
+        if _tr_lower(name).startswith(cleaned) or _tr_lower(TR_BOOK_NAMES.get(bid, "")).startswith(cleaned)
+    ]
     if len(matches) == 1:
         return matches[0]
     matches_c = [
         bid
         for bid, name, _, _ in BOOKS
-        if name.lower().replace(" ", "").startswith(compact)
+        if _tr_lower(name).replace(" ", "").startswith(compact)
+        or _tr_lower(TR_BOOK_NAMES.get(bid, "")).replace(" ", "").replace("'", "").startswith(compact)
     ]
     if len(matches_c) == 1:
         return matches_c[0]
@@ -163,7 +263,7 @@ def parse_range(raw: str) -> Optional[Tuple[int, int, str]]:
     if not s:
         return None
     s = s.replace("–", "-").replace("—", "-")
-    m = re.match(r"^([1-3]?\s*[A-Za-z][A-Za-z.\s]*?)\s*(\d.*)$", s)
+    m = re.match(r"^([1-3]?\s*\.?\s*[A-Za-z\u00C0-\u024F][A-Za-z.\s'’\u00C0-\u024F]*?)\s*(\d.*)$", s)
     if not m:
         # Book only -> chapter 1
         bid = resolve_book(s)
