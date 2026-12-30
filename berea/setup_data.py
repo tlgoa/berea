@@ -620,6 +620,7 @@ def _parse_turntb_osis_imp(imp_text: str):
     last_fn_set = set()
     last_xr_set = set()
     last_ch_txt = None
+    pending_titles: List[str] = []
 
     for blk in blocks[1:]:
         if "\n" not in blk:
@@ -638,11 +639,29 @@ def _parse_turntb_osis_imp(imp_text: str):
             continue
         bcv = make_bcv(bid, chap, verse)
 
-        titles = []
-        for raw_t in re.findall(r"<title\b[^>]*>(.*?)</title>", body, flags=re.S):
-            ct = _strip_osis_tags(raw_t)
+        # Split <title> tags into leading (before verse prose) vs trailing (after prose -> belongs to NEXT verse)
+        leading_titles: List[str] = []
+        trailing_titles: List[str] = []
+        for tm in re.finditer(r"<title\b[^>]*>(.*?)</title>", body, flags=re.S):
+            ct = _strip_osis_tags(tm.group(1))
+            if not ct:
+                continue
+            prefix_raw = body[: tm.start()]
+            prefix_clean = re.sub(r"<title\b[^>]*>.*?</title>", "", prefix_raw, flags=re.S)
+            prefix_clean = re.sub(r"<note\b[^>]*>.*?</note>", "", prefix_clean, flags=re.S)
+            prefix_text = _strip_osis_tags(prefix_clean)
+            if prefix_text:
+                if ct not in trailing_titles:
+                    trailing_titles.append(ct)
+            else:
+                if ct not in leading_titles:
+                    leading_titles.append(ct)
+
+        titles: List[str] = []
+        for ct in pending_titles + leading_titles:
             if ct and ct not in titles:
                 titles.append(ct)
+        pending_titles = []
 
         notes_fn = []
         notes_xr = []
@@ -670,6 +689,7 @@ def _parse_turntb_osis_imp(imp_text: str):
         vbody = re.sub(r"<note\b[^>]*>.*?</note>", "", vbody, flags=re.S)
         vtext = _strip_osis_tags(vbody)
         if not vtext:
+            pending_titles.extend(titles + trailing_titles)
             continue
 
         is_dup_merged = (last_ch_txt == (bid, chap, vtext))
@@ -682,6 +702,12 @@ def _parse_turntb_osis_imp(imp_text: str):
             if (bid, chap, h_str) != last_heading_sig:
                 heading_rows.append(("TR", bcv, h_str))
                 last_heading_sig = (bid, chap, h_str)
+
+        # Carry any post-verse headings onto the next verse (even after merged blocks)
+        if trailing_titles:
+            for tt in trailing_titles:
+                if tt not in pending_titles:
+                    pending_titles.append(tt)
 
         if notes_fn and not is_dup_merged:
             fn_sig = (bid, chap, tuple(notes_fn))

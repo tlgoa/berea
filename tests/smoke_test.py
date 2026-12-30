@@ -205,4 +205,14 @@ if __name__ == "__main__":
     assert match_turkish_word_to_orig_group(wv, "İsa'nın", 1, 10) == (0, 1)
     assert match_turkish_word_to_orig_group(wv, "Celile'ye", 9, 10) == (2, 1)
 
+    # Regression: trailing <title> after verse 4:42 prose must attach to 4:43 (trailing_heading_test)
+    imp_trail = (
+        "$$$John 4:42\n"
+        "Bunlar kadına biliyoruz dedi.<title>Bir Memurun Oğlu İyileştiriliyor</title>\n"
+        "$$$John 4:43\n"
+        "Bu iki günden sonra İsa oradan ayrılıp Celile'ye gitti.\n"
+    )
+    _vs, _hs, _fns, _xrs = _parse_turntb_osis_imp(imp_trail)
+    assert _hs == [("TR", 43004043, "Bir Memurun Oğlu İyileştiriliyor")], f"Bad trailing heading: {_hs}"
+
     print("All Berea smoke tests PASSED!")
