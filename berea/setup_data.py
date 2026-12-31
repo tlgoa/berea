@@ -198,15 +198,22 @@ def _import_bsb_usfm(conn: sqlite3.Connection) -> Tuple[int, int]:
                         if clean_fn:
                             footnotes.append((bcv, clean_fn))
 
-    # Preserve authentic LSB headings first; only fill missing headings from BSB
-    conn.executemany(
-        "INSERT OR IGNORE INTO headings (bcv, title) VALUES (?, ?)", headings
-    )
+    # Preserve authentic LSB headings exclusively per book; only use BSB headings if a book has none
+    lsb_books = {
+        r[0] // 1_000_000 for r in conn.execute("SELECT bcv FROM headings").fetchall()
+    }
+    fallback_headings = [
+        (bcv, title) for bcv, title in headings if (bcv // 1_000_000) not in lsb_books
+    ]
+    if fallback_headings:
+        conn.executemany(
+            "INSERT OR IGNORE INTO headings (bcv, title) VALUES (?, ?)", fallback_headings
+        )
     conn.executemany(
         "INSERT INTO footnotes (bcv, note) VALUES (?, ?)", footnotes
     )
     conn.commit()
-    return len(headings), len(footnotes)
+    return len(fallback_headings), len(footnotes)
 
 
 def _download_stepbible_files() -> Tuple[List[str], List[str]]:
