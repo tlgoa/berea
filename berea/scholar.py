@@ -281,6 +281,25 @@ def match_english_word_to_orig(
         "lost": ("lose", "lost", "perish"),
         "bushel": ("basket", "bushel"),
         "prayer": ("pray", "prayer"),
+        "stewardship": ("administration", "stewardship", "commission", "dispensation"),
+        "administration": ("stewardship", "administration", "dispensation"),
+        "commission": ("stewardship", "administration", "commission"),
+        "unfathomable": ("unsearchable", "inscrutable", "unfathomable"),
+        "boundless": ("unsearchable", "unfathomable", "boundless"),
+        "manifold": ("various", "rich", "manifold"),
+        "boldness": ("confidence", "boldness"),
+        "afflictions": ("suffering", "sufferings", "affliction", "tribulation"),
+        "sufferings": ("affliction", "afflictions", "suffering", "tribulation"),
+        "steadfast": ("lovingkindness", "mercy", "steadfast"),
+        "lovingkindness": ("mercy", "steadfast", "love"),
+        "transgression": ("sin", "iniquity", "transgression"),
+        "iniquity": ("sin", "wickedness", "iniquity"),
+        "deliverance": ("salvation", "deliver", "deliverance"),
+        "covenant": ("testament", "covenant"),
+        "glory": ("glory", "honor", "splendor"),
+        "blessed": ("blessed", "happy"),
+        "gentiles": ("nations", "gentiles", "gentile"),
+        "nations": ("gentiles", "nations", "nation"),
     }
     targets = _en_syns.get(target, (target,))
 
@@ -301,9 +320,14 @@ def match_english_word_to_orig(
             elif len(tg) >= 3 and any(tg in t or t in tg for t in ctx_tokens if len(t) >= 3):
                 score = max(score, 35)
 
-        # Tie-break by relative position in the verse
+        # Tie-break by relative position; when no semantic match, prefer content words over articles/particles
         rel_orig = idx / max(1, len(words_list) - 1) if len(words_list) > 1 else 0.0
         pos_bonus = int((1.0 - abs(rel_eng - rel_orig)) * 10)
+        if score == 0:
+            m_code = (w.get("morph") or "").upper()
+            st_code = (w.get("strongs") or "").upper()
+            if st_code.startswith("G3588") or m_code.startswith(("T-", "CONJ", "PREP", "PRT", "HR", "HC", "HT")):
+                pos_bonus -= 6
         total_score = score + pos_bonus
         if total_score > best_score:
             best_score = total_score
@@ -355,7 +379,8 @@ _TR_BIBLE_TO_EN: Dict[str, List[str]] = {
     "mutlu": ["blessed", "happy"], "birlikte": ["with", "together"],
     "üzerine": ["on", "upon", "over"], "önünde": ["before"],
     "benlik": ["flesh"], "benliğe": ["flesh"], "sayesinde": ["through", "by"],
-    "uyarınca": ["according", "by"], "gitti": ["went", "departed", "go"], "vaftiz": ["baptize", "baptizing"], "kurtarıcı": ["savior"],
+    "uyarınca": ["according", "by"], "gitti": ["went", "departed", "go"],
+    "değersiz": ["least", "unworthy", "worthless"], "vaftiz": ["baptize", "baptizing"], "kurtarıcı": ["savior"],
     "kurtuluş": ["salvation"], "bağışlamak": ["forgive"], "mahkûmiyet": ["condemnation"],
     "doğruluk": ["righteousness"], "merhamet": ["mercy"], "görkem": ["glory"],
     "sonsuz": ["eternal", "forever"], "krallık": ["kingdom"], "tapınma": ["worship"],
@@ -406,6 +431,8 @@ _TR_SUFFIXES = (
     "nın", "nin", "nun", "nün", "ın", "in", "un", "ün",
     "yla", "yle", "la", "le", "sız", "siz", "suz", "süz",
     "mış", "miş", "muş", "müş", "mak", "mek",
+    "iydim", "ıydım", "uydum", "üydüm", "ydim", "ydım", "ydum", "ydüm",
+    "iydi", "ıydı", "uydu", "üydü", "ydi", "ydı", "ydu", "ydü",
     "dım", "dim", "dum", "düm", "dı", "di", "du", "dü", "tı", "ti", "tu", "tü",
     "ya", "ye", "yı", "yi", "yu", "yü", "da", "de", "ta", "te",
     "ım", "im", "um", "üm", "ız", "iz", "uz", "üz", "ip", "ıp", "up", "üp",
@@ -525,6 +552,11 @@ def match_turkish_word_to_orig_group(
 
         rel_orig = g_idx / max(1, total_f - 1) if total_f > 1 else 0.0
         pos_bonus = int((1.0 - abs(rel_tr - rel_orig)) * 12)
+        if score == 0:
+            m_code = (w.get("morph") or "").upper()
+            st_code = (w.get("strongs") or "").upper()
+            if st_code.startswith("G3588") or m_code.startswith(("T-", "CONJ", "PREP", "PRT", "HR", "HC", "HT")):
+                pos_bonus -= 6
         total_score = score + pos_bonus
         if total_score > best_score:
             best_score = total_score
