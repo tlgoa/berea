@@ -71,7 +71,7 @@ _G_STANDALONE = {
 _G_CASE = {"N": "Nominative", "G": "Genitive", "D": "Dative", "A": "Accusative", "V": "Vocative"}
 _G_NUM = {"S": "Singular", "P": "Plural"}
 _G_GEN = {"M": "Masculine", "F": "Feminine", "N": "Neuter"}
-_G_TENSE = {"P": "Present", "I": "Imperfect", "F": "Future", "A": "Aorist", "X": "Perfect", "Y": "Pluperfect"}
+_G_TENSE = {"P": "Present", "I": "Imperfect", "F": "Future", "A": "Aorist", "X": "Perfect", "R": "Perfect", "Y": "Pluperfect", "L": "Pluperfect"}
 _G_VOICE = {"A": "Active", "M": "Middle", "P": "Passive", "E": "Middle/Passive", "D": "Middle Deponent", "O": "Passive Deponent", "N": "Mid/Pass Deponent"}
 _G_MOOD = {"I": "Indicative", "S": "Subjunctive", "O": "Optative", "M": "Imperative", "N": "Infinitive", "P": "Participle"}
 
@@ -300,6 +300,8 @@ def match_english_word_to_orig(
         "blessed": ("blessed", "happy"),
         "gentiles": ("nations", "gentiles", "gentile"),
         "nations": ("gentiles", "nations", "nation"),
+        "eternal": ("eternal", "ages", "age", "forever", "everlasting"),
+        "ages": ("ages", "eternal", "age", "forever"),
     }
     targets = _en_syns.get(target, (target,))
 
@@ -326,7 +328,7 @@ def match_english_word_to_orig(
         if score == 0:
             m_code = (w.get("morph") or "").upper()
             st_code = (w.get("strongs") or "").upper()
-            if st_code.startswith("G3588") or m_code.startswith(("T-", "CONJ", "PREP", "PRT", "HR", "HC", "HT")):
+            if st_code.startswith(("G3588", "G3739")) or m_code.startswith(("T-", "R-", "P-", "D-", "I-", "X-", "CONJ", "PREP", "PRT", "HR", "HC", "HT")):
                 pos_bonus -= 6
         total_score = score + pos_bonus
         if total_score > best_score:
@@ -555,7 +557,7 @@ def match_turkish_word_to_orig_group(
         if score == 0:
             m_code = (w.get("morph") or "").upper()
             st_code = (w.get("strongs") or "").upper()
-            if st_code.startswith("G3588") or m_code.startswith(("T-", "CONJ", "PREP", "PRT", "HR", "HC", "HT")):
+            if st_code.startswith(("G3588", "G3739")) or m_code.startswith(("T-", "R-", "P-", "D-", "I-", "X-", "CONJ", "PREP", "PRT", "HR", "HC", "HT")):
                 pos_bonus -= 6
         total_score = score + pos_bonus
         if total_score > best_score:
