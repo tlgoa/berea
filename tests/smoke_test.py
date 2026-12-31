@@ -179,6 +179,18 @@ def test_scholar_and_importers():
     assert expand_morphology("F-3GSM") == "Reflexive Pronoun · 3p Genitive Singular Masculine"
     assert expand_morphology("S-1SNSM") == "Possessive Pronoun · 1p Sg Nominative Singular Masculine"
     assert expand_morphology("V-2AAI-3S") == "Verb · 2nd Aorist Active Indicative · 3p Singular"
+    assert expand_morphology("V-RPP-GSN") == "Verb · Perfect Passive Participle · Genitive Singular Neuter"
+    eph37_mock = [
+        {"strongs": "G2316", "eng_ctx": "of God", "gloss": "God", "morph": "N-GSM"},
+        {"strongs": "G5485", "eng_ctx": "grace", "gloss": "grace", "morph": "N-GSF"},
+    ]
+    # Even with noisy SimAlign tag G2316, literal word "grace" MUST pick G5485!
+    assert match_english_word_to_orig(eph37_mock, "grace", 14, 25, hint_strongs=["G2316"]) == 1
+    efe39_mock = [
+        {"strongs": "G3622", "eng_ctx": "administration", "gloss": "management", "morph": "N-NSF"},
+        {"strongs": "G0613", "eng_ctx": "hidden", "gloss": "to conceal", "morph": "V-RPP-GSN"},
+    ]
+    assert match_turkish_word_to_orig_group([(0, efe39_mock)], "gizli", 10, 20) == (0, 1)
     assert "Verb" in expand_morphology("V-PAI-3S")
     assert "Noun" in expand_morphology("HNcmsa")
 

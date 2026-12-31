@@ -128,6 +128,7 @@ class BereaApp:
         self.annotated_bcvs: Dict[int, int] = {}
         self._verse_groups: List[Tuple[int, int]] = []
         self._tr_gloss_cache: Dict[str, str] = {}
+        self._lex_approx: bool = False
 
         # Toggles on left pane
         self.show_headings: bool = True
@@ -1148,7 +1149,8 @@ class BereaApp:
         ref_lbl = format_bcv(v["bcv"], short=True, lang=self._trans_lang())
 
         if self.drawer_mode == "LEXICON":
-            hdr = f"Lexicon · {ref_lbl}  (←/→ word · </> orig · J/K or PgDn scroll · y yank)"
+            approx_tag = " · (~approx)" if (self.selected_word_idx >= 0 and self._lex_approx) else ""
+            hdr = f"Lexicon · {ref_lbl}{approx_tag}  (←/→ word · </> orig · J/K scroll · y yank)"
             self._safe_add(self.stdscr, top_y + 1, px, truncate_display(hdr, inner_w), self.c_title)
             if not self.drawer_words:
                 self._safe_add(
@@ -1498,6 +1500,7 @@ class BereaApp:
         if self.drawer_mode != "LEXICON":
             self.drawer_mode = "LEXICON"
             self._refresh_drawer_data()
+        meta: dict = {}
         if self._trans_lang() == "tr":
             gs, ge = self.selected_verse_idx, self.selected_verse_idx
             for a_i, b_i in self._verse_groups:
@@ -1509,8 +1512,9 @@ class BereaApp:
                 for vi in range(gs, ge + 1)
             ]
             best_vi, best_wi = match_turkish_word_to_orig_group(
-                words_by_v, eng_w, w_i, len(spans), lang=self.lang
+                words_by_v, eng_w, w_i, len(spans), lang=self.lang, out_meta=meta
             )
+            self._lex_approx = not meta.get("confident", True)
             if best_vi != self.selected_verse_idx:
                 self.selected_verse_idx = best_vi
                 self._refresh_drawer_data()
@@ -1519,41 +1523,18 @@ class BereaApp:
                 self.drawer_word_idx = min(best_wi, len(self.drawer_words) - 1)
         elif self.drawer_words:
             self.drawer_scroll = 0
-            direct_strongs = self.scholar.get_word_strongs(
+            hint_strongs = self.scholar.get_word_strongs(
                 v["bcv"], w_i, trans=self.active_trans
             )
-            matched_idx = None
-            if direct_strongs:
-                exact_targets = {
-                    re.sub(r"^([GH])0*(\d+)", r"\1\2", s.upper())
-                    for s in direct_strongs
-                }
-                base_targets = {
-                    re.sub(r"^([GH]\d+).*", r"\1", t)
-                    for t in exact_targets
-                }
-                for d_i, dw in enumerate(self.drawer_words):
-                    d_exact = re.sub(
-                        r"^([GH])0*(\d+)", r"\1\2", (dw.get("strongs") or "").upper()
-                    )
-                    if d_exact and d_exact in exact_targets:
-                        matched_idx = d_i
-                        break
-                if matched_idx is None:
-                    for d_i, dw in enumerate(self.drawer_words):
-                        d_exact = re.sub(
-                            r"^([GH])0*(\d+)", r"\1\2", (dw.get("strongs") or "").upper()
-                        )
-                        d_base = re.sub(r"^([GH]\d+).*", r"\1", d_exact)
-                        if d_base and d_base in base_targets:
-                            matched_idx = d_i
-                            break
-            if matched_idx is not None:
-                self.drawer_word_idx = matched_idx
-            else:
-                self.drawer_word_idx = match_english_word_to_orig(
-                    self.drawer_words, eng_w, w_i, len(spans)
-                )
+            self.drawer_word_idx = match_english_word_to_orig(
+                self.drawer_words,
+                eng_w,
+                w_i,
+                len(spans),
+                hint_strongs=hint_strongs,
+                out_meta=meta,
+            )
+            self._lex_approx = not meta.get("confident", True)
 
     def _step_english_word(self, delta: int) -> None:
         if self.hide_verse_nums:
@@ -1668,10 +1649,12 @@ class BereaApp:
                 self._step_english_word(+1)
         elif ch == "<":
             if self.drawer_mode == "LEXICON" and self.drawer_words:
+                self._lex_approx = False
                 self.drawer_word_idx = (self.drawer_word_idx - 1) % len(self.drawer_words)
                 self.drawer_scroll = 0
         elif ch == ">":
             if self.drawer_mode == "LEXICON" and self.drawer_words:
+                self._lex_approx = False
                 self.drawer_word_idx = (self.drawer_word_idx + 1) % len(self.drawer_words)
                 self.drawer_scroll = 0
         elif ch in ("J", curses.KEY_NPAGE):

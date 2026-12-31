@@ -223,14 +223,31 @@ def expand_morphology(code: str) -> str:
     return code
 
 
+def _norm_strongs_parts(code: str) -> Tuple[str, str]:
+    cu = (code or "").strip().upper()
+    m = re.match(r"^([GH])0*(\d+)([A-Z]*)$", cu)
+    if not m:
+        return cu, cu
+    return f"{m.group(1)}{m.group(2)}{m.group(3)}", f"{m.group(1)}{m.group(2)}"
+
+
 def match_english_word_to_orig(
-    words_list: List[dict], eng_word: str, eng_idx: int, eng_total: int
+    words_list: List[dict],
+    eng_word: str,
+    eng_idx: int,
+    eng_total: int,
+    hint_strongs: Optional[List[str]] = None,
+    out_meta: Optional[dict] = None,
 ) -> int:
     """Find the best matching Greek/Hebrew word index for a selected English word."""
     if not words_list:
+        if out_meta is not None:
+            out_meta["confident"] = False
         return 0
     target = re.sub(r"[^a-z]", "", eng_word.lower())
     if not target:
+        if out_meta is not None:
+            out_meta["confident"] = False
         return 0
 
     _en_syns = {
@@ -246,8 +263,9 @@ def match_english_word_to_orig(
         "revealed": ("saw", "see", "reveal", "beheld"),
         "injustice": ("iniquity", "wickedness", "trouble"),
         "wrongdoing": ("trouble", "iniquity", "wickedness"),
-        "nations": ("nation", "nations", "gentiles"),
+        "nations": ("gentiles", "nations", "nation"),
         "nation": ("nation", "nations", "gentile"),
+        "gentiles": ("nations", "gentiles", "gentile"),
         "babylonians": ("chaldeans", "chaldean", "babylonians"),
         "babylonian": ("chaldean", "babylonian"),
         "vulture": ("eagle", "vulture"),
@@ -262,20 +280,26 @@ def match_english_word_to_orig(
         "went": ("go", "went", "departed", "left"),
         "made": ("make", "made", "do", "did"),
         "make": ("make", "made", "do"),
+        "wrote": ("write", "wrote", "written"),
         "town": ("city", "town"),
-        "secret": ("mystery", "secret", "hidden"),
+        "secret": ("mystery", "secret", "conceal", "hidden"),
+        "disclosed": ("known", "reveal", "revealed", "disclose"),
         "outlook": ("mind", "thought", "mindset"),
         "whoever": ("who", "anyone", "whoever"),
         "anyone": ("who", "any", "someone", "anyone"),
-        "people": ("men", "people", "crowd", "nation"),
+        "people": ("men", "people", "crowd", "nation", "human"),
+        "humankind": ("men", "human", "mankind", "people"),
         "fellow": ("joint", "fellow", "co"),
+        "members": ("body", "member", "joint"),
+        "minister": ("servant", "minister", "deacon"),
         "guilty": ("liable", "guilty", "condemned"),
         "country": ("hometown", "homeland", "country"),
         "began": ("begin", "began", "started"),
         "being": ("be", "being", "is", "are"),
         "whole": ("entire", "all", "whole"),
         "reason": ("therefore", "sake", "reason"),
-        "already": ("already", "now"),
+        "sake": ("behalf", "sake"),
+        "already": ("indeed", "already", "now"),
         "cannot": ("not", "unable", "cannot"),
         "never": ("not", "never"),
         "lost": ("lose", "lost", "perish"),
@@ -298,45 +322,69 @@ def match_english_word_to_orig(
         "covenant": ("testament", "covenant"),
         "glory": ("glory", "honor", "splendor"),
         "blessed": ("blessed", "happy"),
-        "gentiles": ("nations", "gentiles", "gentile"),
-        "nations": ("gentiles", "nations", "nation"),
+        "former": ("other", "former"),
         "eternal": ("eternal", "ages", "age", "forever", "everlasting"),
         "ages": ("ages", "eternal", "age", "forever"),
+        "conceal": ("hidden", "secret", "conceal"),
     }
     targets = _en_syns.get(target, (target,))
 
+    hint_exact = set()
+    hint_base = set()
+    if hint_strongs:
+        for hs in hint_strongs:
+            he, hb = _norm_strongs_parts(hs)
+            if he:
+                hint_exact.add(he)
+            if hb:
+                hint_base.add(hb)
+
     best_idx = 0
-    best_score = -1
+    best_score = -999
+    best_sem = 0
     rel_eng = eng_idx / max(1, eng_total - 1) if eng_total > 1 else 0.0
 
     for idx, w in enumerate(words_list):
-        score = 0
+        sem_score = 0
         ctx_tokens = re.findall(r"[a-z]+", f"{w.get('eng_ctx', '')} {w.get('gloss', '')}".lower())
-        for tg in targets:
+        for t_i, tg in enumerate(targets):
+            is_prim = (t_i == 0 and tg == target)
             if tg in ctx_tokens:
-                score = max(score, 100)
+                sem_score = max(sem_score, 100 if is_prim else 82)
             elif len(tg) >= 4 and any(
                 t.startswith(tg[:4]) or tg.startswith(t[:4]) for t in ctx_tokens if len(t) >= 4
             ):
-                score = max(score, 60)
+                sem_score = max(sem_score, 65 if is_prim else 55)
             elif len(tg) >= 3 and any(tg in t or t in tg for t in ctx_tokens if len(t) >= 3):
-                score = max(score, 35)
+                sem_score = max(sem_score, 35)
 
-        # Tie-break by relative position; when no semantic match, prefer content words over articles/particles
+        hint_bonus = 0
+        if hint_exact:
+            we, wb = _norm_strongs_parts(w.get("strongs") or "")
+            if we in hint_exact:
+                hint_bonus = 45
+            elif wb in hint_base:
+                hint_bonus = 40
+
         rel_orig = idx / max(1, len(words_list) - 1) if len(words_list) > 1 else 0.0
         pos_bonus = int((1.0 - abs(rel_eng - rel_orig)) * 10)
-        if score == 0:
+        if sem_score == 0 and hint_bonus == 0:
             m_code = (w.get("morph") or "").upper()
             st_code = (w.get("strongs") or "").upper()
-            if st_code.startswith(("G3588", "G3739")) or m_code.startswith(("T-", "R-", "P-", "D-", "I-", "X-", "CONJ", "PREP", "PRT", "HR", "HC", "HT")):
-                pos_bonus -= 6
-        total_score = score + pos_bonus
+            if st_code.startswith(("G3588", "G3739")) or m_code.startswith(
+                ("T-", "R-", "P-", "D-", "I-", "X-", "CONJ", "PREP", "PRT", "HR", "HC", "HT")
+            ):
+                pos_bonus -= 8
+
+        total_score = sem_score + hint_bonus + pos_bonus
         if total_score > best_score:
             best_score = total_score
             best_idx = idx
+            best_sem = sem_score + hint_bonus
+
+    if out_meta is not None:
+        out_meta["confident"] = best_sem >= 55
     return best_idx
-
-
 
 def _tr_low(text: str) -> str:
     return (text or "").replace("İ", "i").replace("I", "ı").lower()
@@ -382,7 +430,9 @@ _TR_BIBLE_TO_EN: Dict[str, List[str]] = {
     "üzerine": ["on", "upon", "over"], "önünde": ["before"],
     "benlik": ["flesh"], "benliğe": ["flesh"], "sayesinde": ["through", "by"],
     "uyarınca": ["according", "by"], "gitti": ["went", "departed", "go"],
-    "değersiz": ["least", "unworthy", "worthless"], "vaftiz": ["baptize", "baptizing"], "kurtarıcı": ["savior"],
+    "değersiz": ["least", "unworthy", "worthless"],
+    "gizli": ["hidden", "conceal", "secret"], "saklı": ["hidden", "conceal", "secret"],
+    "öncesizlikten": ["ages", "eternal"], "vaftiz": ["baptize", "baptizing"], "kurtarıcı": ["savior"],
     "kurtuluş": ["salvation"], "bağışlamak": ["forgive"], "mahkûmiyet": ["condemnation"],
     "doğruluk": ["righteousness"], "merhamet": ["mercy"], "görkem": ["glory"],
     "sonsuz": ["eternal", "forever"], "krallık": ["kingdom"], "tapınma": ["worship"],
@@ -518,6 +568,7 @@ def match_turkish_word_to_orig_group(
     tr_idx: int,
     tr_total: int,
     lang=None,
+    out_meta: Optional[dict] = None,
 ) -> Tuple[int, int]:
     if not words_by_verse:
         return 0, 0
@@ -532,7 +583,8 @@ def match_turkish_word_to_orig_group(
         return words_by_verse[0][0], 0
 
     best = (flat[0][0], flat[0][1])
-    best_score = -1
+    best_score = -999
+    best_sem = 0
     total_f = len(flat)
 
     for g_idx, (vi, wi, w) in enumerate(flat):
@@ -558,11 +610,14 @@ def match_turkish_word_to_orig_group(
             m_code = (w.get("morph") or "").upper()
             st_code = (w.get("strongs") or "").upper()
             if st_code.startswith(("G3588", "G3739")) or m_code.startswith(("T-", "R-", "P-", "D-", "I-", "X-", "CONJ", "PREP", "PRT", "HR", "HC", "HT")):
-                pos_bonus -= 6
+                pos_bonus -= 8
         total_score = score + pos_bonus
         if total_score > best_score:
             best_score = total_score
             best = (vi, wi)
+            best_sem = score
+    if out_meta is not None:
+        out_meta["confident"] = best_sem >= 50
     return best
 
 
