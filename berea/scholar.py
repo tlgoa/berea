@@ -49,11 +49,15 @@ _G_STANDALONE = {
     "ADV-C": "Comparative Adverb",
     "ADV-S": "Superlative Adverb",
     "CONJ": "Conjunction",
+    "CONJ-N": "Conjunction (Negative)",
     "COND": "Conditional Particle",
     "PREP": "Preposition",
     "PRT": "Particle",
     "PRT-N": "Particle (Negative)",
+    "PRT-I": "Particle (Interrogative)",
     "INJ": "Interjection",
+    "INJ-HEB": "Interjection (Hebrew)",
+    "ADV-TG": "Adverb (Correlative/Temporal)",
     "HEB": "Hebrew Indeclinable",
     "ARAM": "Aramaic Indeclinable",
     "N-PRI": "Proper Noun (Indeclinable)",
@@ -116,6 +120,10 @@ def expand_morphology(code: str) -> str:
         return ""
     c = code.strip()
     cu = c.upper()
+    if "+" in cu and not cu.startswith("H"):
+        segs = [expand_morphology(p.strip()) for p in cu.split("+") if p.strip()]
+        if segs:
+            return " + ".join(segs)
     if cu in _G_STANDALONE:
         return _G_STANDALONE[cu]
     if "-" in cu and cu.split("-", 1)[0] in _G_POS:
@@ -240,6 +248,36 @@ def match_english_word_to_orig(
         "babylonians": ("chaldeans", "chaldean", "babylonians"),
         "babylonian": ("chaldean", "babylonian"),
         "vulture": ("eagle", "vulture"),
+        "proclaim": ("preach", "proclaim", "announce", "gospel"),
+        "proclaimed": ("preached", "proclaim", "announced"),
+        "preach": ("preach", "proclaim", "gospel"),
+        "said": ("say", "said", "speak", "spoke", "tell", "told"),
+        "says": ("say", "says", "speak", "speaks"),
+        "tell": ("say", "tell", "speak"),
+        "told": ("said", "told", "spoke"),
+        "came": ("come", "came", "arrived"),
+        "went": ("go", "went", "departed", "left"),
+        "made": ("make", "made", "do", "did"),
+        "make": ("make", "made", "do"),
+        "town": ("city", "town"),
+        "secret": ("mystery", "secret", "hidden"),
+        "outlook": ("mind", "thought", "mindset"),
+        "whoever": ("who", "anyone", "whoever"),
+        "anyone": ("who", "any", "someone", "anyone"),
+        "people": ("men", "people", "crowd", "nation"),
+        "fellow": ("joint", "fellow", "co"),
+        "guilty": ("liable", "guilty", "condemned"),
+        "country": ("hometown", "homeland", "country"),
+        "began": ("begin", "began", "started"),
+        "being": ("be", "being", "is", "are"),
+        "whole": ("entire", "all", "whole"),
+        "reason": ("therefore", "sake", "reason"),
+        "already": ("already", "now"),
+        "cannot": ("not", "unable", "cannot"),
+        "never": ("not", "never"),
+        "lost": ("lose", "lost", "perish"),
+        "bushel": ("basket", "bushel"),
+        "prayer": ("pray", "prayer"),
     }
     targets = _en_syns.get(target, (target,))
 
@@ -300,7 +338,16 @@ _TR_BIBLE_TO_EN: Dict[str, List[str]] = {
     "sevgi": ["love"], "sevmek": ["love"], "barış": ["peace"], "esenlik": ["peace"],
     "umut": ["hope"], "sevinç": ["joy"], "hakikat": ["truth"], "gerçek": ["truth", "true"],
     "söz": ["word", "saying"], "yasa": ["law"], "buyruk": ["commandment"],
-    "müjde": ["gospel"], "vaftiz": ["baptize", "baptizing"], "kurtarıcı": ["savior"],
+    "müjde": ["gospel", "news", "glad"], "müjdeleme": ["preach", "gospel"],
+    "müjdelemek": ["preach", "gospel"], "yaymak": ["preach", "spread"],
+    "anlayış": ["insight", "understanding"], "tasarı": ["plan", "mystery"],
+    "miras": ["heir", "inheritance"], "ortak": ["joint", "sharer", "partaker"],
+    "ulus": ["gentile", "nation"], "uluslar": ["gentiles", "nations"],
+    "tutuklu": ["prisoner"], "beden": ["body"], "vaat": ["promise"],
+    "etkin": ["working", "power"], "yücelik": ["glory"], "sır": ["mystery"],
+    "lütuf": ["grace"], "bağışladı": ["grace", "gave", "given"],
+    "görevlendirildi": ["stewardship", "entrusted", "given"],
+    "kilise": ["church"], "bilgelik": ["wisdom"], "yetkin": ["perfect", "complete"], "vaftiz": ["baptize", "baptizing"], "kurtarıcı": ["savior"],
     "kurtuluş": ["salvation"], "bağışlamak": ["forgive"], "mahkûmiyet": ["condemnation"],
     "doğruluk": ["righteousness"], "merhamet": ["mercy"], "görkem": ["glory"],
     "sonsuz": ["eternal", "forever"], "krallık": ["kingdom"], "tapınma": ["worship"],
@@ -396,20 +443,29 @@ def _tr_candidates(tr_word: str, lang=None) -> List[str]:
                 push(en)
 
     if lang is not None:
-        for st in stems[:4]:
+        try:
+            lang.load_dicts_if_needed()
+            tr_map = lang._tr_en
+            inf_map = lang._tr_inflect
+        except Exception:
+            tr_map = {}
+            inf_map = {}
+        for st in stems[:5]:
             if len(st) < 3:
                 continue
-            try:
-                hits = lang.lookup(st, limit=8)
-            except Exception:
-                hits = []
-            for direction, head, meaning, ins_w in hits:
-                if direction == "TR→EN" and (head == st or head.startswith(st)):
-                    for part in re.findall(r"[A-Za-z]{3,}", ins_w):
-                        push(part)
-                    for part in re.findall(r"[A-Za-z]{3,}", meaning[:80]):
-                        if part.lower() not in ("the", "and", "for", "with", "from", "into", "one"):
-                            push(part)
+            keys = [st]
+            lem = inf_map.get(st)
+            if lem and lem != st:
+                keys.append(lem)
+            for k in keys:
+                vals = tr_map.get(k)
+                if not vals:
+                    continue
+                for meaning in vals[:2]:
+                    for part in re.findall(r"[A-Za-z]{3,}", meaning[:90]):
+                        pl = part.lower()
+                        if pl not in ("the", "and", "for", "with", "from", "into", "one", "that", "this"):
+                            push(pl)
             if len(out) >= 18:
                 break
     return out
@@ -479,10 +535,22 @@ def translate_gloss_to_tr(eng_gloss: str, lang=None) -> str:
         vals = lang._en_tr.get(w, [])
         if vals:
             for v in vals[:2]:
-                first = v.split(",")[0].split(";")[0].strip()
-                if first and _tr_low(first) not in seen and len(first) <= 28:
-                    seen.add(_tr_low(first))
-                    pieces.append(first)
+                cleaned = re.sub(r"\([^)]*\)", "", v)
+                cleaned = re.sub(r"(?:^|\s)\d+\.\s*", " ", cleaned)
+                for chunk in re.split(r"[,;]", cleaned):
+                    first = re.sub(r"\s+", " ", chunk).strip(" .:-")
+                    fl = _tr_low(first)
+                    if (
+                        first
+                        and len(first) >= 2
+                        and len(first) <= 24
+                        and fl not in seen
+                        and not any(ch.isdigit() for ch in first)
+                        and fl not in ("eski", "huk", "tıb", "din", "kim", "dsö", "biy", "bot")
+                    ):
+                        seen.add(fl)
+                        pieces.append(first)
+                        break
         if len(pieces) >= 4:
             break
     return ", ".join(pieces)
@@ -769,6 +837,22 @@ class ScholarStore:
         if self.conn is None or not self._has_lexicon or not strongs_code:
             return None
         code = strongs_code.strip().upper()
+        if "+" in code:
+            parts = [p.strip() for p in code.split("+") if p.strip()]
+            entries = [e for e in (self.get_lexicon_entry(p) for p in parts) if e]
+            if entries:
+                return {
+                    "strongs": code,
+                    "base_strongs": entries[0]["base_strongs"],
+                    "lemma": " + ".join(e.get("lemma", "") for e in entries),
+                    "translit": " + ".join(e.get("translit", "") for e in entries),
+                    "pos": " + ".join(e.get("pos", "") for e in entries),
+                    "gloss": " + ".join(e.get("gloss", "") for e in entries),
+                    "definition": "\n".join(
+                        f"{e['strongs']} ({e.get('gloss', '')}): {e.get('definition', '')}"
+                        for e in entries
+                    ),
+                }
         row = self.conn.execute(
             "SELECT * FROM lexicon WHERE strongs = ? LIMIT 1", (code,)
         ).fetchone()
