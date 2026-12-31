@@ -1380,7 +1380,19 @@ def install_net_bible() -> int:
 
     vs = [("NET", r[1], r[2], r[3], r[4], _clean_net_symbols(r[5])) for r in raw_vs]
     hs = [("NET", r[1], _clean_net_symbols(r[2])) for r in raw_hs]
-    fns = [("NET", r[1], _clean_net_symbols(r[2])) for r in raw_fns]
+    def _is_net_promo(txt: str) -> bool:
+        tl = txt.lower()
+        return (
+            "provided the net bible" in tl
+            or "bible.org/ministryfirst" in tl
+            or "bible.org/upgrade" in tl
+        )
+    fns = [
+        ("NET", r[1], cfn)
+        for r in raw_fns
+        for cfn in (_clean_net_symbols(r[2]),)
+        if cfn and not _is_net_promo(cfn)
+    ]
     xrs = [("NET", r[1], r[2], r[3], format_range(r[2], r[3], short=True, lang="en")) for r in raw_xrs]
 
     _save_translation_to_db("NET", "New English Translation (NETfree)", "en", vs, hs, fns, xrs)

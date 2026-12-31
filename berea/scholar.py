@@ -58,6 +58,9 @@ _G_STANDALONE = {
     "INJ": "Interjection",
     "INJ-HEB": "Interjection (Hebrew)",
     "ADV-TG": "Adverb (Correlative/Temporal)",
+    "ADV-ARAM": "Aramaic Adverb",
+    "ADV-L": "Local Adverb",
+    "ADV-PG": "Prepositional Adverb",
     "HEB": "Hebrew Indeclinable",
     "ARAM": "Aramaic Indeclinable",
     "N-PRI": "Proper Noun (Indeclinable)",
@@ -347,7 +350,12 @@ _TR_BIBLE_TO_EN: Dict[str, List[str]] = {
     "etkin": ["working", "power"], "yücelik": ["glory"], "sır": ["mystery"],
     "lütuf": ["grace"], "bağışladı": ["grace", "gave", "given"],
     "görevlendirildi": ["stewardship", "entrusted", "given"],
-    "kilise": ["church"], "bilgelik": ["wisdom"], "yetkin": ["perfect", "complete"], "vaftiz": ["baptize", "baptizing"], "kurtarıcı": ["savior"],
+    "kilise": ["church"], "bilgelik": ["wisdom"], "yetkin": ["perfect", "complete"],
+    "zenginlik": ["riches", "wealth"], "zenginliğini": ["riches", "wealth"],
+    "mutlu": ["blessed", "happy"], "birlikte": ["with", "together"],
+    "üzerine": ["on", "upon", "over"], "önünde": ["before"],
+    "benlik": ["flesh"], "benliğe": ["flesh"], "sayesinde": ["through", "by"],
+    "uyarınca": ["according", "by"], "gitti": ["went", "departed", "go"], "vaftiz": ["baptize", "baptizing"], "kurtarıcı": ["savior"],
     "kurtuluş": ["salvation"], "bağışlamak": ["forgive"], "mahkûmiyet": ["condemnation"],
     "doğruluk": ["righteousness"], "merhamet": ["mercy"], "görkem": ["glory"],
     "sonsuz": ["eternal", "forever"], "krallık": ["kingdom"], "tapınma": ["worship"],
@@ -424,18 +432,22 @@ def _tr_candidates(tr_word: str, lang=None) -> List[str]:
     stems = [low]
     if base and base != low:
         stems.append(base)
-    for st in list(stems):
-        for suf in _TR_SUFFIXES:
-            sl = _tr_low(suf)
-            if st.endswith(sl) and len(st) - len(sl) >= 2:
-                cand = st[: -len(sl)]
-                if cand not in stems:
-                    stems.append(cand)
-                soft = {"ğ": "k", "b": "p", "c": "ç", "d": "t"}
-                if cand[-1] in soft:
-                    alt = cand[:-1] + soft[cand[-1]]
-                    if alt not in stems:
-                        stems.append(alt)
+    soft = {"ğ": "k", "b": "p", "c": "ç", "d": "t"}
+    # 2-pass suffix peeling handles stacked Turkish endings (e.g. zenginliğini -> zenginliğ -> zenginlik)
+    for _pass in range(2):
+        for st in list(stems):
+            for suf in _TR_SUFFIXES:
+                sl = _tr_low(suf)
+                if st.endswith(sl) and len(st) - len(sl) >= 3:
+                    cand = st[: -len(sl)]
+                    if cand not in stems:
+                        stems.append(cand)
+                    if cand[-1] in soft:
+                        alt = cand[:-1] + soft[cand[-1]]
+                        if alt not in stems:
+                            stems.append(alt)
+            if len(stems) >= 40:
+                break
 
     for st in stems:
         if st in _TR_BIBLE_TO_EN:
