@@ -69,6 +69,24 @@ BOOKS: List[Tuple[int, str, str, Tuple[str, ...]]] = [
     (64, "3 John", "3JN", ("3jn", "3jhn", "3 john", "3jo")),
     (65, "Jude", "JUD", ("jud", "jude", "jd")),
     (66, "Revelation", "REV", ("rev", "re", "rv", "apoc")),
+    # Deuterocanonical / Apocrypha (used by editions like NRSVue)
+    (67, "Tobit", "TOB", ("tob", "tobit")),
+    (68, "Judith", "JDT", ("jdt", "judith")),
+    (69, "Greek Esther", "ESG", ("esthgr", "gkesth", "esg", "greek esther")),
+    (70, "Wisdom of Solomon", "WIS", ("wis", "wisdom", "wisdom of solomon")),
+    (71, "Sirach", "SIR", ("sir", "sirach", "ben sira", "ecclesiasticus")),
+    (72, "Baruch", "BAR", ("bar", "baruch", "epjer", "letjer", "letter of jeremiah")),
+    (73, "Prayer of Azariah", "S3Y", ("prazar", "s3y", "prayer of azariah")),
+    (74, "Susanna", "SUS", ("sus", "susanna")),
+    (75, "Bel and the Dragon", "BEL", ("bel", "bel and the dragon")),
+    (76, "1 Maccabees", "1MA", ("1macc", "1ma", "1 macc", "1 maccabees")),
+    (77, "2 Maccabees", "2MA", ("2macc", "2ma", "2 macc", "2 maccabees")),
+    (78, "3 Maccabees", "3MA", ("3macc", "3ma", "3 macc", "3 maccabees")),
+    (79, "1 Esdras", "1ES", ("1esd", "1es", "1 esd", "1 esdras")),
+    (80, "2 Esdras", "2ES", ("2esd", "2es", "2 esd", "2 esdras")),
+    (81, "Prayer of Manasseh", "MAN", ("prman", "man", "prayer of manasseh")),
+    (82, "Psalm 151", "PS2", ("addps", "ps151", "ps2", "psalm 151")),
+    (83, "4 Maccabees", "4MA", ("4macc", "4ma", "4 macc", "4 maccabees")),
 ]
 
 SINGLE_CHAPTER_BOOKS = {31, 57, 63, 64, 65}
@@ -218,7 +236,7 @@ def format_range(start_bcv: int, end_bcv: int, short: bool = False, lang: str = 
     return f"{name} {sc}:{sv}-{ename} {ec}:{ev}"
 
 
-_ROMAN_PREFIX = {"iii": "3", "ııı": "3", "ii": "2", "ıı": "2", "i": "1", "ı": "1"}
+_ROMAN_PREFIX = {"iv": "4", "ıv": "4", "iii": "3", "ııı": "3", "ii": "2", "ıı": "2", "i": "1", "ı": "1"}
 _LONG_BOOK_ALIASES = {
     "revelation of john": 66,
     "song of songs": 22,
@@ -230,7 +248,7 @@ def resolve_book(token: str) -> Optional[int]:
     cleaned = re.sub(r"[.\s]+", " ", _tr_lower(token.strip())).strip()
     if cleaned in _LONG_BOOK_ALIASES:
         return _LONG_BOOK_ALIASES[cleaned]
-    m_rom = re.match(r"^(iii|ııı|ii|ıı|i|ı)\s+(.+)$", cleaned)
+    m_rom = re.match(r"^(iv|ıv|iii|ııı|ii|ıı|i|ı)\s+(.+)$", cleaned)
     if m_rom:
         cleaned = f"{_ROMAN_PREFIX[m_rom.group(1)]} {m_rom.group(2)}"
     if cleaned in _ALIAS_MAP:
@@ -263,7 +281,7 @@ def parse_range(raw: str) -> Optional[Tuple[int, int, str]]:
     if not s:
         return None
     s = s.replace("–", "-").replace("—", "-")
-    m = re.match(r"^([1-3]?\s*\.?\s*[A-Za-z\u00C0-\u024F][A-Za-z.\s'’\u00C0-\u024F]*?)\s*(\d.*)$", s)
+    m = re.match(r"^([1-4]?\s*\.?\s*[A-Za-z\u00C0-\u024F][A-Za-z.\s'’\u00C0-\u024F]*?)\s*(\d.*)$", s)
     if not m:
         # Book only -> chapter 1
         bid = resolve_book(s)

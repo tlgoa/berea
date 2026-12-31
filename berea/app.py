@@ -234,7 +234,6 @@ class BereaApp:
                 title=self.draft_title,
                 body=body,
                 study_type=self.draft_type,
-                notebook=self.active_trans,
             )
             self.current_note = created
             self.editor.dirty = False
@@ -245,7 +244,6 @@ class BereaApp:
                 body,
                 title=self.draft_title,
                 study_type=self.draft_type,
-                notebook=self.active_trans,
             )
             if updated:
                 self.current_note = updated
@@ -270,7 +268,7 @@ class BereaApp:
             self.annotated_bcvs = {}
             return
         self.annotated_bcvs = self.db.annotated_bcvs_in_range(
-            self.start_bcv, self.end_bcv, [v["bcv"] for v in self.verses], notebook=self.active_trans
+            self.start_bcv, self.end_bcv, [v["bcv"] for v in self.verses]
         )
 
     def _lock_vault(self, reason: str = "Vault locked.") -> None:
@@ -336,7 +334,7 @@ class BereaApp:
 
     def _post_unlock_open(self) -> None:
         assert self.db is not None
-        all_notes = self.db.list_notes(notebook="LSB") + self.db.list_notes(notebook="TR")
+        all_notes = self.db.list_notes()
         self.lang.learn_from_texts([f"{n['title']} {n['body']}" for n in all_notes])
         saved_trans = self.db.get_setting("last_trans", "LSB").upper()
         self.active_trans = saved_trans if self.scholar.has_translation(saved_trans) else "LSB"
@@ -344,6 +342,9 @@ class BereaApp:
         eb = int(self.db.get_setting("last_end_bcv", "45008011"))
         ref = self.db.get_setting("last_ref", format_range(sb, eb, lang=self._trans_lang()))
         self._load_passage(sb, eb, ref)
+        if self.db.merged_legacy_tr > 0:
+            self._persist_vault()
+            self._set_toast(f"Merged {self.db.merged_legacy_tr} legacy TR note(s) into unified vault!", 4.5)
         has_bible, _, _, has_lex, _ = self.scholar.status_summary()
         if has_bible and not has_lex:
             self._set_toast("Tip: run 'berea --setup' for Greek/Hebrew lexicon & headings", 4.5)
@@ -351,26 +352,32 @@ class BereaApp:
     # ---- Passage & Note Loading ----
 
     def _trans_lang(self) -> str:
-        return "tr" if self.active_trans == "TR" else "en"
+        return self.scholar.translation_lang(self.active_trans)
 
     def _switch_translation(self) -> None:
-        target = "TR" if self.active_trans == "LSB" else "LSB"
-        if target == "TR" and not self.scholar.has_translation("TR"):
-            self._set_toast("Turkish Bible not installed — run 'berea --setup-tr'", 3.8)
+        avail = self.scholar.available_translations()
+        if len(avail) <= 1:
+            self._set_toast("Add translations with --setup-tr or --add-trans", 3.5)
             return
+        cur_i = avail.index(self.active_trans) if self.active_trans in avail else 0
+        target = avail[(cur_i + 1) % len(avail)]
         if self.db:
             self._persist_vault()
         cur_bcv = None
         if self.verses and 0 <= self.selected_verse_idx < len(self.verses):
             cur_bcv = self.verses[self.selected_verse_idx]["bcv"]
+        keep_note_id = self.current_note["id"] if self.current_note else None
         self.active_trans = target
-        self._load_passage(self.start_bcv, self.end_bcv, focus_bcv=cur_bcv)
+        self._load_passage(
+            self.start_bcv,
+            self.end_bcv,
+            focus_bcv=cur_bcv,
+            select_note_id=keep_note_id,
+        )
         if self.db:
             self._persist_vault()
-        if target == "TR":
-            self._set_toast("Switched to Kutsal Kitap (TR · separate notes_tr notebook)", 2.8)
-        else:
-            self._set_toast("Switched to LSB (English notebook)", 2.4)
+        tname = self.scholar.translation_name(target)
+        self._set_toast(f"Translation: {target} · {tname}", 2.4)
 
     def _load_passage(
         self,
@@ -428,7 +435,7 @@ class BereaApp:
             self.end_bcv,
             verse_bcvs=verse_bcvs,
             is_full_chapter=full_ch,
-            notebook=self.active_trans,
+            lang=self._trans_lang(),
         )
         self._refresh_annotated_bcvs()
         self.note_idx = 0
@@ -464,7 +471,6 @@ class BereaApp:
             title="",
             body="",
             study_type="",
-            notebook=self.active_trans,
         )
         self._persist_vault()
         self._load_notes_for_current_passage(select_note_id=created["id"])
@@ -861,7 +867,7 @@ class BereaApp:
         self._safe_add(self.stdscr, 0, px, f"{self.passage_ref} · {self.active_trans}", hdr_attr)
 
         _, has_h, has_fn, has_lex, has_xr = self.scholar.status_summary(trans=self.active_trans)
-        toggles = [f"L:{self.active_trans}"] if self.scholar.has_translation("TR") else []
+        toggles = [f"L:{self.active_trans}"] if len(self.scholar.available_translations()) > 1 else []
         toggles.append("V:prose" if self.hide_verse_nums else "V:#")
         if has_h:
             toggles.append("H" if self.show_headings else "h")
@@ -1196,7 +1202,7 @@ class BereaApp:
 
             gloss = (lex.get("gloss") if lex else w_gloss) or w_gloss
             gloss_line = f"Gloss: {gloss}"
-            if self.active_trans == "TR" and gloss:
+            if self._trans_lang() == "tr" and gloss:
                 tr_g = self._tr_gloss_cache.get(gloss)
                 if tr_g is None:
                     tr_g = translate_gloss_to_tr(gloss, self.lang)
@@ -1276,8 +1282,7 @@ class BereaApp:
         is_notes_active = self.focus in ("NOTES", "WRITE")
 
         # Row 0: Passage link + note count + word count
-        note_prefix = "Notes [TR]" if self.active_trans == "TR" else "Notes"
-        note_tag = f"{note_prefix} · {self.passage_ref}"
+        note_tag = f"Notes · {self.passage_ref}"
         if len(self.passage_notes) > 1:
             ov_n = sum(1 for n in self.passage_notes if n.get("_relation", "exact") != "exact")
             if ov_n > 0:
@@ -1369,22 +1374,10 @@ class BereaApp:
         if not self.editor.get_text() and self.focus == "WRITE":
             ph = (
                 "Türkçe çalışma notlarınızı yazın... (Ctrl+D TR↔EN · Esc kaydet)"
-                if self.active_trans == "TR"
+                if self._trans_lang() == "tr"
                 else "Write your study notes... (Tab complete · Ctrl+D TR↔EN · Esc stop)"
             )
             self._safe_add(self.stdscr, body_y, pad_x, ph, self.c_muted)
-        elif not self.editor.get_text() and self.db and self.scholar.has_translation("TR"):
-            other_nb = "LSB" if self.active_trans == "TR" else "TR"
-            other_hits = self.db.notes_for_range(self.start_bcv, self.end_bcv, notebook=other_nb)
-            if other_hits:
-                plural = "s" if len(other_hits) != 1 else ""
-                self._safe_add(
-                    self.stdscr,
-                    body_y,
-                    pad_x,
-                    f"({len(other_hits)} {other_nb} note{plural} on this passage · press L to view)",
-                    self.c_muted,
-                )
 
         for i in range(body_h):
             v_idx = self.editor.scroll_y + i
@@ -1505,7 +1498,7 @@ class BereaApp:
         if self.drawer_mode != "LEXICON":
             self.drawer_mode = "LEXICON"
             self._refresh_drawer_data()
-        if self.active_trans == "TR":
+        if self._trans_lang() == "tr":
             gs, ge = self.selected_verse_idx, self.selected_verse_idx
             for a_i, b_i in self._verse_groups:
                 if a_i <= self.selected_verse_idx <= b_i:
@@ -1526,9 +1519,41 @@ class BereaApp:
                 self.drawer_word_idx = min(best_wi, len(self.drawer_words) - 1)
         elif self.drawer_words:
             self.drawer_scroll = 0
-            self.drawer_word_idx = match_english_word_to_orig(
-                self.drawer_words, eng_w, w_i, len(spans)
+            direct_strongs = self.scholar.get_word_strongs(
+                v["bcv"], w_i, trans=self.active_trans
             )
+            matched_idx = None
+            if direct_strongs:
+                exact_targets = {
+                    re.sub(r"^([GH])0*(\d+)", r"\1\2", s.upper())
+                    for s in direct_strongs
+                }
+                base_targets = {
+                    re.sub(r"^([GH]\d+).*", r"\1", t)
+                    for t in exact_targets
+                }
+                for d_i, dw in enumerate(self.drawer_words):
+                    d_exact = re.sub(
+                        r"^([GH])0*(\d+)", r"\1\2", (dw.get("strongs") or "").upper()
+                    )
+                    if d_exact and d_exact in exact_targets:
+                        matched_idx = d_i
+                        break
+                if matched_idx is None:
+                    for d_i, dw in enumerate(self.drawer_words):
+                        d_exact = re.sub(
+                            r"^([GH])0*(\d+)", r"\1\2", (dw.get("strongs") or "").upper()
+                        )
+                        d_base = re.sub(r"^([GH]\d+).*", r"\1", d_exact)
+                        if d_base and d_base in base_targets:
+                            matched_idx = d_i
+                            break
+            if matched_idx is not None:
+                self.drawer_word_idx = matched_idx
+            else:
+                self.drawer_word_idx = match_english_word_to_orig(
+                    self.drawer_words, eng_w, w_i, len(spans)
+                )
 
     def _step_english_word(self, delta: int) -> None:
         if self.hide_verse_nums:
@@ -1723,7 +1748,7 @@ class BereaApp:
                 msg = f"Re-anchor '{cn['passage_ref']}' note to '{self.passage_ref}'? [y/N]"
                 if self._confirm_modal(msg):
                     self.db.reanchor_note(
-                        cn["id"], self.passage_ref, self.start_bcv, self.end_bcv, notebook=self.active_trans
+                        cn["id"], self.passage_ref, self.start_bcv, self.end_bcv
                     )
                     self._persist_vault()
                     self._load_notes_for_current_passage(select_note_id=cn["id"])
@@ -1869,7 +1894,7 @@ class BereaApp:
             snippet = f"{wobj['surface']} ({wobj['translit']}, {wobj['strongs']}, {wobj['morph']}: \"{gloss}\") "
         elif self.drawer_mode == "XREF" and self.drawer_xrefs:
             xr = self.drawer_xrefs[self.drawer_xref_idx]
-            cf_lbl = "bkz." if self.active_trans == "TR" else "cf."
+            cf_lbl = "bkz." if self._trans_lang() == "tr" else "cf."
             snippet = f"({cf_lbl} {xr['to_label']}) "
         else:
             ref = format_bcv(v["bcv"], short=True, lang=self._trans_lang())
@@ -1912,7 +1937,7 @@ class BereaApp:
         if not self.db or not self.current_note:
             return
         if self._confirm_modal("Delete this study note permanently? [y/N]"):
-            self.db.delete_note(self.current_note["id"], notebook=self.active_trans)
+            self.db.delete_note(self.current_note["id"])
             self.editor.dirty = False
             self.current_note = None
             self._persist_vault()
@@ -1970,9 +1995,9 @@ class BereaApp:
             win.erase()
             win.box()
             s_hdr = (
-                "Search Kutsal Kitap (TR) or Strong's (e.g. lütuf, G2631, H2617)"
-                if self.active_trans == "TR"
-                else "Search LSB Bible or Strong's (e.g. grace, G2631, H2617)"
+                f"Search {self.active_trans} or Strong's (e.g. lütuf, G2631, H2617)"
+                if self._trans_lang() == "tr"
+                else f"Search {self.active_trans} or Strong's (e.g. grace, G2631, H2617)"
             )
             self._safe_add(win, 1, 2, truncate_display(s_hdr, mw - 4), self.c_title)
             self._safe_add(win, 2, 2, f"/ {query}", self.c_accent)
@@ -2073,10 +2098,9 @@ class BereaApp:
 
         query = ""
         canonical = False
-        lib_nb = self.active_trans
         sel = 0
         while True:
-            notes = self.db.list_notes(query=query, canonical=canonical, notebook=lib_nb)
+            notes = self.db.list_notes(query=query, canonical=canonical)
             list_h = max(1, mh - 6)
             sel = min(sel, max(0, len(notes) - 1))
             scroll = max(0, sel - list_h + 1)
@@ -2088,7 +2112,7 @@ class BereaApp:
                 win,
                 1,
                 2,
-                truncate_display(f"Study Library [{lib_nb}] ({len(notes)} notes · sort: {sort_lbl})", mw - 4),
+                truncate_display(f"Study Library ({len(notes)} notes · sort: {sort_lbl})", mw - 4),
                 self.c_title,
             )
             self._safe_add(win, 2, 2, f"/ {query}", self.c_accent)
@@ -2111,7 +2135,7 @@ class BereaApp:
                 win,
                 mh - 2,
                 2,
-                truncate_display("[↑/↓] select  [Enter] open  [Tab] sort  [Ctrl+T] LSB↔TR  [Esc] close", mw - 4),
+                truncate_display("[↑/↓] select  [Enter] open  [Tab] sort  [Esc] close", mw - 4),
                 self.c_muted,
             )
             try:
@@ -2132,9 +2156,6 @@ class BereaApp:
             if ch == "\t":
                 canonical = not canonical
                 sel = 0
-            elif ch == "\x14":  # Ctrl+T toggles LSB <-> TR notebook
-                lib_nb = "TR" if lib_nb == "LSB" else "LSB"
-                sel = 0
             elif ch == curses.KEY_UP:
                 sel = max(0, sel - 1)
             elif ch == curses.KEY_DOWN:
@@ -2142,12 +2163,6 @@ class BereaApp:
             elif ch in (curses.KEY_ENTER, "\n", "\r"):
                 if notes:
                     chosen = notes[sel]
-                    if lib_nb == "TR" and not self.scholar.has_translation("TR"):
-                        self._set_toast("Turkish Bible not installed — run 'berea --setup-tr'", 3.5)
-                        return
-                    if lib_nb != self.active_trans:
-                        self._persist_vault()
-                        self.active_trans = lib_nb
                     self._load_passage(
                         chosen["start_bcv"],
                         chosen["end_bcv"],
@@ -2397,15 +2412,15 @@ class BereaApp:
         while True:
             cur_lock = self.db.get_setting("auto_lock_minutes", "180")
             lock_lbl = "OFF" if cur_lock in ("0", "") else f"{cur_lock}m"
-            n_lsb = self.db.count_notes("LSB")
-            n_tr = self.db.count_notes("TR")
+            n_total = self.db.count_notes()
+            t_cnt = len(self.scholar.available_translations())
             win.erase()
             win.box()
             self._safe_add(
                 win,
                 1,
                 2,
-                truncate_display(f"Settings · auto-lock: {lock_lbl} · {n_lsb} LSB / {n_tr} TR notes", mw - 4),
+                truncate_display(f"Settings · auto-lock: {lock_lbl} · {n_total} notes · {t_cnt} translations", mw - 4),
                 self.c_title,
             )
             for i, lbl in enumerate(options):
@@ -2514,7 +2529,7 @@ class BereaApp:
             return
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         out_path = os.path.expanduser(f"~/berea_export_{stamp}.md")
-        md_text = self.db.export_markdown(scholar=self.scholar)
+        md_text = self.db.export_markdown(scholar=self.scholar, trans=self.active_trans)
         fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(md_text)
@@ -2524,7 +2539,7 @@ class BereaApp:
         lines = [
             ("SCRIPTURE PANE", self.c_title),
             ("  g              Go to Bible range (Rom 8:1-11, Yuhanna 4:1-42)", self.c_normal),
-            ("  L              Toggle LSB (English) <-> TR (Kutsal Kitap + notes_tr)", self.c_normal),
+            ("  L              Cycle translations (LSB / NET / NRSVUE / TR)", self.c_normal),
             ("  [ / ]          Previous / next chapter", self.c_normal),
             ("  ↑/↓ or j/k     Move verse cursor", self.c_normal),
             ("  x              Toggle Hebrew/Greek Lexicon + Morphology", self.c_normal),

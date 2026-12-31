@@ -222,6 +222,27 @@ def match_english_word_to_orig(
     if not target:
         return 0
 
+    _en_syns = {
+        "lord": ("yahweh", "adonai", "lord"),
+        "god": ("god", "elohim", "eloah"),
+        "listen": ("hear", "listen"),
+        "hear": ("hear", "listen"),
+        "intervene": ("save", "deliver"),
+        "deliver": ("save", "deliver"),
+        "save": ("save", "deliver"),
+        "message": ("oracle", "burden", "word", "message"),
+        "oracle": ("oracle", "burden"),
+        "revealed": ("saw", "see", "reveal", "beheld"),
+        "injustice": ("iniquity", "wickedness", "trouble"),
+        "wrongdoing": ("trouble", "iniquity", "wickedness"),
+        "nations": ("nation", "nations", "gentiles"),
+        "nation": ("nation", "nations", "gentile"),
+        "babylonians": ("chaldeans", "chaldean", "babylonians"),
+        "babylonian": ("chaldean", "babylonian"),
+        "vulture": ("eagle", "vulture"),
+    }
+    targets = _en_syns.get(target, (target,))
+
     best_idx = 0
     best_score = -1
     rel_eng = eng_idx / max(1, eng_total - 1) if eng_total > 1 else 0.0
@@ -229,14 +250,15 @@ def match_english_word_to_orig(
     for idx, w in enumerate(words_list):
         score = 0
         ctx_tokens = re.findall(r"[a-z]+", f"{w.get('eng_ctx', '')} {w.get('gloss', '')}".lower())
-        if target in ctx_tokens:
-            score += 100
-        elif len(target) >= 4 and any(
-            t.startswith(target[:4]) or target.startswith(t[:4]) for t in ctx_tokens if len(t) >= 4
-        ):
-            score += 60
-        elif len(target) >= 3 and any(target in t or t in target for t in ctx_tokens if len(t) >= 3):
-            score += 35
+        for tg in targets:
+            if tg in ctx_tokens:
+                score = max(score, 100)
+            elif len(tg) >= 4 and any(
+                t.startswith(tg[:4]) or tg.startswith(t[:4]) for t in ctx_tokens if len(t) >= 4
+            ):
+                score = max(score, 60)
+            elif len(tg) >= 3 and any(tg in t or t in tg for t in ctx_tokens if len(t) >= 3):
+                score = max(score, 35)
 
         # Tie-break by relative position in the verse
         rel_orig = idx / max(1, len(words_list) - 1) if len(words_list) > 1 else 0.0
@@ -287,7 +309,9 @@ _TR_BIBLE_TO_EN: Dict[str, List[str]] = {
     "yol": ["way", "road"], "kapı": ["door", "gate"], "çoban": ["shepherd"],
     "kuzu": ["lamb"], "kan": ["blood"], "çarmıh": ["cross"], "diriliş": ["resurrection"],
     "efendi": ["sir", "lord", "master"], "öğretmen": ["rabbi", "teacher"],
-    "duymak": ["hear", "heard"], "duydu": ["heard"], "öğrenmek": ["learn", "knew", "heard"],
+    "duymak": ["hear", "heard", "listen"], "yardım": ["help", "aid"],
+    "çağırmak": ["cry", "call"], "haykırmak": ["cry", "shout"],
+    "zorbalık": ["violence"], "kurtarmak": ["save", "deliver"], "duydu": ["heard"], "öğrenmek": ["learn", "knew", "heard"],
     "bırakmak": ["leave", "left"], "ayrılmak": ["left", "departed"],
     "gitmek": ["go", "went", "depart"], "gelmek": ["come", "came"],
     "görmek": ["see", "saw"], "bilmek": ["know", "knew"], "tanımak": ["know"],
@@ -474,9 +498,8 @@ class ScholarStore:
         self._has_lexicon = False
         self._has_xrefs = False
         self._translations: List[str] = []
-        self._has_tr_headings = False
-        self._has_tr_footnotes = False
-        self._has_tr_xrefs = False
+        self._trans_meta: Dict[str, dict] = {}
+        self._has_word_strongs = False
         self._open()
 
     def _open(self) -> None:
@@ -522,18 +545,58 @@ class ScholarStore:
                             code = (tr_r["trans"] or "").upper()
                             if code and code not in self._translations:
                                 self._translations.append(code)
-                    self._has_tr_headings = (
-                        "translation_headings" in tables
-                        and self.conn.execute("SELECT 1 FROM translation_headings WHERE trans='TR' LIMIT 1").fetchone() is not None
+                    self._has_word_strongs = (
+                        "translation_word_strongs" in tables
+                        and self.conn.execute("SELECT 1 FROM translation_word_strongs LIMIT 1").fetchone() is not None
                     )
-                    self._has_tr_footnotes = (
-                        "translation_footnotes" in tables
-                        and self.conn.execute("SELECT 1 FROM translation_footnotes WHERE trans='TR' LIMIT 1").fetchone() is not None
-                    )
-                    self._has_tr_xrefs = (
-                        "translation_xrefs" in tables
-                        and self.conn.execute("SELECT 1 FROM translation_xrefs WHERE trans='TR' LIMIT 1").fetchone() is not None
-                    )
+                    self._trans_meta = {}
+                    trans_langs: Dict[str, str] = {}
+                    if "translations" in tables:
+                        for mr in self.conn.execute("SELECT code, lang, name FROM translations").fetchall():
+                            mc = (mr["code"] or "").upper()
+                            if mc:
+                                trans_langs[mc] = (mr["lang"] or "en").lower()
+                                self._trans_meta[mc] = {
+                                    "lang": trans_langs[mc],
+                                    "name": mr["name"] or mc,
+                                    "headings": False,
+                                    "footnotes": False,
+                                    "xrefs": False,
+                                }
+                    for code in self._translations:
+                        if code == "LSB":
+                            continue
+                        meta = self._trans_meta.setdefault(
+                            code,
+                            {
+                                "lang": "tr" if code == "TR" else "en",
+                                "name": code,
+                                "headings": False,
+                                "footnotes": False,
+                                "xrefs": False,
+                            },
+                        )
+                        if "translation_headings" in tables:
+                            meta["headings"] = (
+                                self.conn.execute(
+                                    "SELECT 1 FROM translation_headings WHERE trans=? LIMIT 1", (code,)
+                                ).fetchone()
+                                is not None
+                            )
+                        if "translation_footnotes" in tables:
+                            meta["footnotes"] = (
+                                self.conn.execute(
+                                    "SELECT 1 FROM translation_footnotes WHERE trans=? LIMIT 1", (code,)
+                                ).fetchone()
+                                is not None
+                            )
+                        if "translation_xrefs" in tables:
+                            meta["xrefs"] = (
+                                self.conn.execute(
+                                    "SELECT 1 FROM translation_xrefs WHERE trans=? LIMIT 1", (code,)
+                                ).fetchone()
+                                is not None
+                            )
                     return
             except Exception:
                 self.conn = None
@@ -557,15 +620,45 @@ class ScholarStore:
                 except Exception:
                     pass
 
+    def translation_lang(self, trans: str = "LSB") -> str:
+        tcode = (trans or "LSB").upper()
+        if tcode == "LSB":
+            return "en"
+        if tcode in self._trans_meta:
+            return self._trans_meta[tcode].get("lang", "en")
+        return "tr" if tcode == "TR" else "en"
+
+    def translation_name(self, trans: str = "LSB") -> str:
+        tcode = (trans or "LSB").upper()
+        if tcode == "LSB":
+            return "Legacy Standard Bible"
+        if tcode in self._trans_meta:
+            return self._trans_meta[tcode].get("name", tcode)
+        return tcode
+
+    def get_word_strongs(self, bcv: int, word_idx: int, trans: str = "LSB") -> List[str]:
+        tcode = (trans or "LSB").upper()
+        if self.conn is None or not self._has_word_strongs or tcode == "LSB":
+            return []
+        row = self.conn.execute(
+            "SELECT strongs FROM translation_word_strongs WHERE trans = ? AND bcv = ? AND word_idx = ? LIMIT 1",
+            (tcode, bcv, word_idx),
+        ).fetchone()
+        if not row or not row["strongs"]:
+            return []
+        return [tok.strip() for tok in row["strongs"].split() if tok.strip()]
+
     def status_summary(self, trans: str = "LSB") -> Tuple[bool, bool, bool, bool, bool]:
         has_bible = self.conn is not None or self._fallback_verses is not None
-        if (trans or "LSB").upper() == "TR":
+        tcode = (trans or "LSB").upper()
+        if tcode != "LSB":
+            meta = self._trans_meta.get(tcode, {})
             return (
-                self.has_translation("TR"),
-                self._has_tr_headings,
-                self._has_tr_footnotes,
+                self.has_translation(tcode),
+                bool(meta.get("headings")),
+                bool(meta.get("footnotes")),
                 self._has_lexicon,
-                self._has_tr_xrefs or self._has_xrefs,
+                bool(meta.get("xrefs")) or self._has_xrefs,
             )
         return (
             has_bible,
@@ -611,7 +704,7 @@ class ScholarStore:
     def get_headings(self, start_bcv: int, end_bcv: int, trans: str = "LSB") -> Dict[int, str]:
         tcode = (trans or "LSB").upper()
         if tcode != "LSB":
-            if self.conn is None or not self._has_tr_headings:
+            if self.conn is None or not self._trans_meta.get(tcode, {}).get("headings"):
                 return {}
             rows = self.conn.execute(
                 "SELECT bcv, title FROM translation_headings WHERE trans = ? AND bcv BETWEEN ? AND ?",
@@ -629,7 +722,7 @@ class ScholarStore:
     def get_footnotes(self, start_bcv: int, end_bcv: int, trans: str = "LSB") -> Dict[int, List[str]]:
         tcode = (trans or "LSB").upper()
         if tcode != "LSB":
-            if self.conn is None or not self._has_tr_footnotes:
+            if self.conn is None or not self._trans_meta.get(tcode, {}).get("footnotes"):
                 return {}
             rows = self.conn.execute(
                 "SELECT bcv, note FROM translation_footnotes WHERE trans = ? AND bcv BETWEEN ? AND ? ORDER BY id ASC",
@@ -682,8 +775,17 @@ class ScholarStore:
         if row:
             return dict(row)
         base = re.sub(r"[A-Z]+$", "", code)
+        # Prefer exact base key, non-compound/non-stub entries, then lowest suffix (A before B)
         row = self.conn.execute(
-            "SELECT * FROM lexicon WHERE strongs = ? OR base_strongs = ? LIMIT 1",
+            """
+            SELECT * FROM lexicon
+            WHERE base_strongs = ?
+            ORDER BY
+                CASE WHEN definition LIKE 'Combined with%' OR definition LIKE 'Another name of%' THEN 1 ELSE 0 END ASC,
+                CASE WHEN strongs = ? THEN 0 ELSE 1 END ASC,
+                strongs ASC
+            LIMIT 1
+            """,
             (base, base),
         ).fetchone()
         return dict(row) if row else None
@@ -692,7 +794,7 @@ class ScholarStore:
         if self.conn is None:
             return []
         tcode = (trans or "LSB").upper()
-        lang = "tr" if tcode == "TR" else "en"
+        lang = self.translation_lang(tcode)
         results: List[dict] = []
         seen = set()
 
@@ -704,7 +806,7 @@ class ScholarStore:
                     dedup.append(pv["text"])
             return " ".join(dedup)
 
-        if tcode != "LSB" and self._has_tr_xrefs:
+        if tcode != "LSB" and self._trans_meta.get(tcode, {}).get("xrefs"):
             t_rows = self.conn.execute(
                 "SELECT to_start_bcv, to_end_bcv, to_label FROM translation_xrefs WHERE trans = ? AND from_bcv = ? ORDER BY id ASC LIMIT ?",
                 (tcode, bcv, limit),
@@ -757,7 +859,7 @@ class ScholarStore:
         if not q:
             return []
         tcode = (trans or "LSB").upper()
-        lang = "tr" if tcode == "TR" else "en"
+        lang = self.translation_lang(tcode)
         if re.match(r"^[GHgh]\d{1,5}[A-Za-z]?$", q) and self.conn is not None and self._has_lexicon:
             code = q.upper()
             base = re.sub(r"[A-Z]+$", "", code)

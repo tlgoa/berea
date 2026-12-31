@@ -289,7 +289,9 @@ def _import_stepbible(conn: sqlite3.Connection) -> Tuple[int, int]:
                 estr = parts[0].strip().upper()
                 if not re.match(r"^[GH]\d+", estr):
                     continue
-                base_str = re.sub(r"[A-Z]+$", "", estr)
+                m_d = re.match(r"^([GH]\d+[A-Za-z]?)", parts[1].strip())
+                dstr = m_d.group(1).upper() if m_d else estr
+                base_str = re.sub(r"[A-Z]+$", "", dstr)
                 lemma = parts[3].strip()
                 translit = parts[4].strip()
                 pos = parts[5].strip()
@@ -297,11 +299,26 @@ def _import_stepbible(conn: sqlite3.Connection) -> Tuple[int, int]:
                 raw_def = parts[7].strip() if len(parts) > 7 else gloss
                 clean_def = html.unescape(re.sub(r"<[^>]+>", " ", raw_def))
                 clean_def = re.sub(r"\s+", " ", clean_def).strip() or gloss
-                lex_rows.append((estr, base_str, lemma, translit, pos, gloss, clean_def))
+                lex_rows.append((dstr, base_str, lemma, translit, pos, gloss, clean_def))
+                if estr != dstr:
+                    lex_rows.append((estr, re.sub(r"[A-Z]+$", "", estr), lemma, translit, pos, gloss, clean_def))
     if lex_rows:
+        # Keep primary (first) TBESH/TBESG entry per Strong's code; never overwrite with compound/stub rows
+        best_lex: Dict[str, Tuple[str, str, str, str, str, str, str]] = {}
+        for row in lex_rows:
+            code_k = row[0]
+            cur_def = row[6]
+            if code_k not in best_lex:
+                best_lex[code_k] = row
+            else:
+                prev_def = best_lex[code_k][6]
+                prev_is_stub = prev_def.lstrip().startswith(("Combined with", "Another name of"))
+                cur_is_stub = cur_def.lstrip().startswith(("Combined with", "Another name of"))
+                if prev_is_stub and not cur_is_stub and len(cur_def) > len(prev_def):
+                    best_lex[code_k] = row
         conn.executemany(
             "INSERT OR REPLACE INTO lexicon (strongs, base_strongs, lemma, translit, pos, gloss, definition) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            lex_rows,
+            list(best_lex.values()),
         )
         conn.commit()
         lex_count = len(lex_rows)
@@ -587,6 +604,7 @@ TURNTB_URL = "https://crosswire.org/ftpmirror/pub/sword/packages/rawzip/TurNTB.z
 def _strip_osis_tags(raw: str) -> str:
     txt = re.sub(r"<index\b[^>]*/>", "", raw)
     txt = re.sub(r"<index\b[^>]*>.*?</index>", "", txt, flags=re.S)
+    txt = re.sub(r"</?hi\b[^>]*>", "", txt)
     txt = re.sub(r"<[^>]+>", " ", txt)
     txt = html.unescape(txt)
     txt = re.sub(r"\s+", " ", txt).strip()
@@ -887,6 +905,496 @@ def install_turkish_bible(tr_file: Optional[str] = None) -> int:
     print(f"   Cross-references: {len(xref_rows):,}")
     print("Launch 'berea' and press 'L' anytime to toggle LSB <-> TR (separate notes_tr notebook).")
     return len(rows)
+
+
+
+_WORD_RE = re.compile(r"[^\W_]+(?:['’\-][^\W_]+)*", flags=re.UNICODE)
+
+
+def _local_tag(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+
+def _parse_osis_ref_to_bcv(raw_ref: str, lang: str = "en") -> Optional[Tuple[int, int, str]]:
+    cleaned = raw_ref.strip()
+    if not cleaned:
+        return None
+
+    def _one(part: str) -> Optional[Tuple[int, int, int]]:
+        p = part.strip()
+        if ":" in p and "." in p.split(":", 1)[1]:
+            p = p.split(":", 1)[1]
+        toks = p.split(".")
+        if len(toks) < 2:
+            return None
+        bid = resolve_book(toks[0])
+        if not bid:
+            return None
+        m_c = re.match(r"^(\d+)", toks[1])
+        if not m_c:
+            return None
+        chap = int(m_c.group(1))
+        if chap < 1:
+            return None
+        if len(toks) >= 3:
+            m_v = re.match(r"^(\d+)", toks[2])
+            if not m_v:
+                return None
+            verse = int(m_v.group(1))
+            if not (1 <= verse < 1000):
+                return None
+            return bid, chap, verse
+        return bid, chap, 1
+
+    if "-" in cleaned:
+        left, right = cleaned.split("-", 1)
+        p1 = _one(left)
+        p2 = _one(right)
+        if not p1 or not p2:
+            return None
+        sb = make_bcv(*p1)
+        eb = make_bcv(*p2)
+        if len(right.split(".")) < 3:
+            eb = make_bcv(p2[0], p2[1], 999)
+        if sb <= eb:
+            return sb, eb, format_range(sb, eb, short=True, lang=lang)
+        return None
+    p1 = _one(cleaned)
+    if not p1:
+        return None
+    sb = make_bcv(*p1)
+    eb = make_bcv(p1[0], p1[1], 999) if len(cleaned.split(".")) < 3 else sb
+    return sb, eb, format_range(sb, eb, short=True, lang=lang)
+
+
+def _extract_osis_note_text(elem) -> str:
+    parts: List[str] = []
+
+    def _walk(node, upper: bool = False) -> None:
+        tag = _local_tag(node.tag) if isinstance(node.tag, str) else ""
+        is_up = upper or (tag == "divineName")
+        if node.text:
+            parts.append(node.text.upper() if is_up else node.text)
+        for ch in node:
+            _walk(ch, is_up)
+            if ch.tail:
+                parts.append(ch.tail.upper() if upper else ch.tail)
+
+    _walk(elem)
+    txt = re.sub(r"\s+", " ", "".join(parts)).strip()
+    return re.sub(r"\s+([,;:.!?])", r"\1", txt)
+
+
+def _parse_osis_xml_file(xml_path: str, code: str, lang: str = "en"):
+    import xml.etree.ElementTree as ET
+
+    tcode = code.strip().upper()
+    verse_rows: List[Tuple[str, int, int, int, int, str]] = []
+    heading_rows: List[Tuple[str, int, str]] = []
+    footnote_rows: List[Tuple[str, int, str]] = []
+    xref_rows: List[Tuple[str, int, int, int, str]] = []
+    strongs_rows: List[Tuple[str, int, int, str]] = []
+
+    pending_titles: List[str] = []
+    pending_title_fns: List[str] = []
+    pending_title_xrs: List[Tuple[int, int, str]] = []
+    cur_book_id = 0
+
+    def _extract_title(t_elem) -> None:
+        t_parts: List[str] = []
+
+        def _twalk(node, upper: bool = False) -> None:
+            tg = _local_tag(node.tag) if isinstance(node.tag, str) else ""
+            if tg == "note":
+                ntype = node.attrib.get("type", "")
+                if ntype == "crossReference":
+                    for ref_e in node.iter():
+                        if isinstance(ref_e.tag, str) and _local_tag(ref_e.tag) == "reference":
+                            oref = ref_e.attrib.get("osisRef", "")
+                            parsed = _parse_osis_ref_to_bcv(oref, lang=lang)
+                            if parsed:
+                                pending_title_xrs.append(parsed)
+                else:
+                    fn_t = _extract_osis_note_text(node)
+                    if fn_t:
+                        pending_title_fns.append(fn_t)
+                return
+            is_up = upper or (tg == "divineName")
+            if node.text:
+                t_parts.append(node.text.upper() if is_up else node.text)
+            for ch in node:
+                _twalk(ch, is_up)
+                if ch.tail:
+                    t_parts.append(ch.tail.upper() if upper else ch.tail)
+
+        _twalk(t_elem)
+        ct = re.sub(r"\s+", " ", "".join(t_parts)).strip()
+        if ct and ct not in pending_titles:
+            pending_titles.append(ct)
+
+    def _extract_verse(v_elem) -> None:
+        nonlocal pending_titles, pending_title_fns, pending_title_xrs
+        osis_id = v_elem.attrib.get("osisID", "")
+        if not osis_id:
+            return
+        toks = osis_id.split(".")
+        if len(toks) < 3:
+            return
+        bid = resolve_book(toks[0]) or cur_book_id
+        if not bid:
+            return
+        m_c = re.match(r"^(\d+)", toks[1])
+        m_v = re.match(r"^(\d+)", toks[2])
+        if not m_c or not m_v:
+            return
+        chap, verse = int(m_c.group(1)), int(m_v.group(1))
+        if chap < 1 or not (1 <= verse < 1000):
+            return
+        bcv = make_bcv(bid, chap, verse)
+
+        if pending_titles:
+            heading_rows.append((tcode, bcv, " — ".join(pending_titles)))
+            pending_titles = []
+        for fn in pending_title_fns:
+            footnote_rows.append((tcode, bcv, fn))
+        pending_title_fns = []
+        for sb, eb, lbl in pending_title_xrs:
+            xref_rows.append((tcode, bcv, sb, eb, lbl))
+        pending_title_xrs = []
+
+        segments: List[Tuple[str, str]] = []
+        v_fns: List[str] = []
+        v_xrs: List[Tuple[int, int, str]] = []
+
+        def _vwalk(node, upper: bool = False, lemma: str = "") -> None:
+            tg = _local_tag(node.tag) if isinstance(node.tag, str) else ""
+            if tg == "note":
+                ntype = node.attrib.get("type", "")
+                if ntype == "crossReference":
+                    found_ref = False
+                    for ref_e in node.iter():
+                        if isinstance(ref_e.tag, str) and _local_tag(ref_e.tag) == "reference":
+                            oref = ref_e.attrib.get("osisRef", "")
+                            parsed = _parse_osis_ref_to_bcv(oref, lang=lang)
+                            if parsed:
+                                v_xrs.append(parsed)
+                                found_ref = True
+                    if not found_ref:
+                        nt = _extract_osis_note_text(node)
+                        for tok in re.split(r"[;]", nt):
+                            parsed = _parse_tr_xref_token(tok, default_book=bid)
+                            if parsed:
+                                v_xrs.append(parsed)
+                else:
+                    fn_t = _extract_osis_note_text(node)
+                    if fn_t:
+                        v_fns.append(fn_t)
+                return
+            if tg == "title":
+                return
+            if tg in ("l", "lb"):
+                segments.append((" ", ""))
+            is_up = upper or (tg == "divineName")
+            cur_lem = lemma
+            if tg == "w":
+                raw_lem = node.attrib.get("lemma", "")
+                codes = re.findall(r"strong:([GH]\d+[A-Za-z]?)", raw_lem)
+                if codes:
+                    cur_lem = " ".join(c.upper() for c in codes)
+            if node.text:
+                segments.append((node.text.upper() if is_up else node.text, cur_lem))
+            for ch in node:
+                _vwalk(ch, is_up, cur_lem)
+                if ch.tail:
+                    segments.append((ch.tail.upper() if upper else ch.tail, lemma))
+            if tg == "l":
+                segments.append((" ", ""))
+
+        _vwalk(v_elem)
+
+        raw_text_parts: List[Tuple[int, str]] = []
+        full_raw = ""
+        for seg_txt, seg_lem in segments:
+            start_off = len(full_raw)
+            full_raw += seg_txt
+            if seg_lem:
+                for wm in _WORD_RE.finditer(seg_txt):
+                    raw_text_parts.append((start_off + wm.start(), seg_lem))
+
+        vtext = re.sub(r"\s+", " ", full_raw).strip()
+        vtext = re.sub(r"\s+([,;:.!?])", r"\1", vtext)
+        if not vtext:
+            return
+
+        verse_rows.append((tcode, bcv, bid, chap, verse, vtext))
+        for fn in v_fns:
+            footnote_rows.append((tcode, bcv, fn))
+        for sb, eb, lbl in v_xrs:
+            xref_rows.append((tcode, bcv, sb, eb, lbl))
+
+        if raw_text_parts:
+            raw_word_starts = [m.start() for m in _WORD_RE.finditer(full_raw)]
+            raw_pos_to_idx = {pos: idx for idx, pos in enumerate(raw_word_starts)}
+            for pos, lem in raw_text_parts:
+                w_idx = raw_pos_to_idx.get(pos)
+                if w_idx is not None:
+                    strongs_rows.append((tcode, bcv, w_idx, lem))
+
+    in_header = False
+    in_verse = False
+    for event, elem in ET.iterparse(xml_path, events=("start", "end")):
+        tg = _local_tag(elem.tag) if isinstance(elem.tag, str) else ""
+        if event == "start":
+            if tg == "header":
+                in_header = True
+            elif tg == "verse":
+                in_verse = True
+            elif tg == "div" and elem.attrib.get("type") == "book":
+                cur_book_id = resolve_book(elem.attrib.get("osisID", "")) or 0
+        else:
+            if tg == "header":
+                in_header = False
+            elif tg == "title" and not in_header and not in_verse:
+                _extract_title(elem)
+                elem.clear()
+            elif tg == "verse":
+                _extract_verse(elem)
+                elem.clear()
+                in_verse = False
+            elif tg in ("chapter", "div") and not in_verse:
+                elem.clear()
+
+    return verse_rows, heading_rows, footnote_rows, xref_rows, strongs_rows
+
+
+def _save_translation_to_db(
+    code: str,
+    name: str,
+    lang: str,
+    verse_rows,
+    heading_rows=None,
+    footnote_rows=None,
+    xref_rows=None,
+    strongs_rows=None,
+) -> None:
+    tcode = code.strip().upper()
+    conn = sqlite3.connect(SCHOLAR_DB)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS translations (
+                code TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                lang TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS translation_verses (
+                trans TEXT NOT NULL,
+                bcv INTEGER NOT NULL,
+                book INTEGER NOT NULL,
+                chapter INTEGER NOT NULL,
+                verse INTEGER NOT NULL,
+                text TEXT NOT NULL,
+                PRIMARY KEY (trans, bcv)
+            );
+            CREATE TABLE IF NOT EXISTS translation_headings (
+                trans TEXT NOT NULL,
+                bcv INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                PRIMARY KEY (trans, bcv)
+            );
+            CREATE TABLE IF NOT EXISTS translation_footnotes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                trans TEXT NOT NULL,
+                bcv INTEGER NOT NULL,
+                note TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS translation_xrefs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                trans TEXT NOT NULL,
+                from_bcv INTEGER NOT NULL,
+                to_start_bcv INTEGER NOT NULL,
+                to_end_bcv INTEGER NOT NULL,
+                to_label TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS translation_word_strongs (
+                trans TEXT NOT NULL,
+                bcv INTEGER NOT NULL,
+                word_idx INTEGER NOT NULL,
+                strongs TEXT NOT NULL,
+                PRIMARY KEY (trans, bcv, word_idx)
+            );
+            CREATE INDEX IF NOT EXISTS idx_trans_verses_bcv ON translation_verses(trans, bcv);
+            CREATE INDEX IF NOT EXISTS idx_trans_headings_bcv ON translation_headings(trans, bcv);
+            CREATE INDEX IF NOT EXISTS idx_trans_footnotes_bcv ON translation_footnotes(trans, bcv);
+            CREATE INDEX IF NOT EXISTS idx_trans_xrefs_from ON translation_xrefs(trans, from_bcv);
+            CREATE INDEX IF NOT EXISTS idx_trans_strongs_lookup ON translation_word_strongs(trans, bcv);
+            """
+        )
+        for tbl in (
+            "translation_verses",
+            "translation_headings",
+            "translation_footnotes",
+            "translation_xrefs",
+            "translation_word_strongs",
+        ):
+            conn.execute(f"DELETE FROM {tbl} WHERE trans = ?", (tcode,))
+        conn.execute(
+            "INSERT OR REPLACE INTO translations (code, name, lang) VALUES (?, ?, ?)",
+            (tcode, name, (lang or "en").lower()),
+        )
+        conn.executemany(
+            "INSERT OR REPLACE INTO translation_verses (trans, bcv, book, chapter, verse, text) VALUES (?, ?, ?, ?, ?, ?)",
+            verse_rows,
+        )
+        if heading_rows:
+            conn.executemany(
+                "INSERT OR REPLACE INTO translation_headings (trans, bcv, title) VALUES (?, ?, ?)",
+                heading_rows,
+            )
+        if footnote_rows:
+            conn.executemany(
+                "INSERT INTO translation_footnotes (trans, bcv, note) VALUES (?, ?, ?)",
+                footnote_rows,
+            )
+        if xref_rows:
+            conn.executemany(
+                "INSERT INTO translation_xrefs (trans, from_bcv, to_start_bcv, to_end_bcv, to_label) VALUES (?, ?, ?, ?, ?)",
+                xref_rows,
+            )
+        if strongs_rows:
+            conn.executemany(
+                "INSERT OR REPLACE INTO translation_word_strongs (trans, bcv, word_idx, strongs) VALUES (?, ?, ?, ?)",
+                strongs_rows,
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def install_custom_translation(
+    code: str, file_path: str, name: Optional[str] = None, lang: str = "en"
+) -> int:
+    tcode = re.sub(r"[^A-Za-z0-9_]+", "", code.strip()).upper()
+    if not tcode or tcode == "LSB":
+        raise ValueError("Translation code must be alphanumeric (e.g. NRSVUE) and not LSB.")
+    src_path = os.path.expanduser(file_path)
+    if not os.path.isfile(src_path):
+        raise FileNotFoundError(f"Translation file not found: {src_path}")
+    disp_name = name or f"{tcode} ({os.path.basename(src_path)})"
+
+    vs, hs, fns, xrs, sts = [], [], [], [], []
+    low_p = src_path.lower()
+
+    if low_p.endswith((".xml", ".osis")):
+        print(f"-> Parsing OSIS XML {src_path}...")
+        vs, hs, fns, xrs, sts = _parse_osis_xml_file(src_path, code=tcode, lang=lang)
+    elif low_p.endswith(".zip"):
+        with zipfile.ZipFile(src_path) as z:
+            names = z.namelist()
+            is_sword = any(n.endswith(".conf") and "mods.d/" in n for n in names)
+            is_xml = [n for n in names if n.lower().endswith((".xml", ".osis"))]
+        if is_sword:
+            if not shutil.which("mod2imp"):
+                raise RuntimeError("SWORD .zip import requires 'mod2imp' (sudo apt install libsword-utils).")
+            import tempfile
+            with tempfile.TemporaryDirectory() as td:
+                with zipfile.ZipFile(src_path) as z:
+                    z.extractall(td)
+                conf_files = [fn for fn in os.listdir(os.path.join(td, "mods.d")) if fn.endswith(".conf")]
+                conf_txt = open(os.path.join(td, "mods.d", conf_files[0]), "r", encoding="utf-8", errors="replace").read()
+                m_mod = re.search(r"^\[([^\]]+)\]", conf_txt, flags=re.M)
+                if not m_mod:
+                    raise RuntimeError("Could not read SWORD module name from .conf")
+                env = dict(os.environ, SWORD_PATH=td)
+                imp_out = subprocess.check_output(["mod2imp", m_mod.group(1)], env=env).decode("utf-8", errors="replace")
+            raw_vs, raw_hs, raw_fns, raw_xrs = _parse_turntb_osis_imp(imp_out)
+            vs = [(tcode, r[1], r[2], r[3], r[4], r[5]) for r in raw_vs]
+            hs = [(tcode, r[1], r[2]) for r in raw_hs]
+            fns = [(tcode, r[1], r[2]) for r in raw_fns]
+            xrs = [(tcode, r[1], r[2], r[3], format_range(r[2], r[3], short=True, lang=lang)) for r in raw_xrs]
+        elif is_xml:
+            import tempfile
+            with tempfile.TemporaryDirectory() as td:
+                with zipfile.ZipFile(src_path) as z:
+                    out_xml = z.extract(is_xml[0], td)
+                vs, hs, fns, xrs, sts = _parse_osis_xml_file(out_xml, code=tcode, lang=lang)
+        else:
+            raise RuntimeError("Unsupported .zip layout (expected SWORD .conf or OSIS .xml).")
+    else:
+        with open(src_path, "r", encoding="utf-8-sig") as f:
+            data = json.load(f)
+        parsed = _parse_turkish_json(data)
+        vs = [(tcode, r[1], r[2], r[3], r[4], r[5]) for r in parsed]
+
+    if not vs:
+        raise RuntimeError(f"Could not extract any verses from {src_path}")
+
+    _save_translation_to_db(tcode, disp_name, lang, vs, hs, fns, xrs, sts)
+    books_cnt = len({r[2] for r in vs})
+    print(f"\nDone! Installed {tcode} ({disp_name}) into {SCHOLAR_DB}:")
+    print(f"   Books:            {books_cnt}")
+    print(f"   Verses:           {len(vs):,}")
+    print(f"   Section headings: {len(hs):,}")
+    print(f"   Footnotes:        {len(fns):,}")
+    print(f"   Cross-references: {len(xrs):,}")
+    print(f"   Word Strong's:    {len(sts):,}")
+    print(f"Launch 'berea' and press 'L' to cycle LSB / TR / {tcode} (one unified notes vault!).")
+    return len(vs)
+
+
+
+NETFREE_URL = "https://crosswire.org/ftpmirror/pub/sword/packages/rawzip/NETfree.zip"
+
+
+def _clean_net_symbols(text: str) -> str:
+    # Decode legacy CrossWire NETfree textual-criticism font glyphs to clean readable text
+    s = re.sub(r"Ì(?=[0-9])", "P", text)
+    s = re.sub(r"Ë(?=[0-9])", "f", s)
+    s = re.sub(r"(?<![A-Za-z])Ï(?![A-Za-z])", "Maj", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def install_net_bible() -> int:
+    os.makedirs(BEREA_DIR, mode=0o700, exist_ok=True)
+    os.makedirs(RAW_DIR, mode=0o700, exist_ok=True)
+    if not shutil.which("mod2imp"):
+        raise RuntimeError("NET Bible import requires 'mod2imp' (sudo apt install libsword-utils).")
+
+    sword_dir = os.path.join(RAW_DIR, "netfree")
+    os.makedirs(sword_dir, mode=0o700, exist_ok=True)
+    zp = os.path.join(RAW_DIR, "NETfree.zip")
+    if not os.path.isfile(zp):
+        print("-> Downloading official CrossWire NETfree (NET Bible + 25k translator notes)...")
+        if not _download(NETFREE_URL, zp):
+            raise RuntimeError("Failed to download NETfree.zip")
+    if not os.path.isdir(os.path.join(sword_dir, "mods.d")):
+        with zipfile.ZipFile(zp) as z:
+            z.extractall(sword_dir)
+
+    print("-> Extracting NET OSIS text, headings & translator notes via mod2imp...")
+    env = dict(os.environ, SWORD_PATH=sword_dir)
+    imp_out = subprocess.check_output(["mod2imp", "NETfree"], env=env).decode("utf-8", errors="replace")
+    raw_vs, raw_hs, raw_fns, raw_xrs = _parse_turntb_osis_imp(imp_out)
+    if len(raw_vs) < 20000:
+        raise RuntimeError(f"Unexpected NET verse count: {len(raw_vs)}")
+
+    vs = [("NET", r[1], r[2], r[3], r[4], _clean_net_symbols(r[5])) for r in raw_vs]
+    hs = [("NET", r[1], _clean_net_symbols(r[2])) for r in raw_hs]
+    fns = [("NET", r[1], _clean_net_symbols(r[2])) for r in raw_fns]
+    xrs = [("NET", r[1], r[2], r[3], format_range(r[2], r[3], short=True, lang="en")) for r in raw_xrs]
+
+    _save_translation_to_db("NET", "New English Translation (NETfree)", "en", vs, hs, fns, xrs)
+    books_cnt = len({r[2] for r in vs})
+    print(f"\nDone! Installed NET into {SCHOLAR_DB}:")
+    print(f"   Books:            {books_cnt}")
+    print(f"   Verses:           {len(vs):,}")
+    print(f"   Section headings: {len(hs):,}")
+    print(f"   Footnotes:        {len(fns):,}")
+    print(f"   Cross-references: {len(xrs):,}")
+    print("Launch 'berea' and press 'L' to cycle LSB / NET / NRSVUE / TR (one unified notes vault!).")
+    print("Tip: press 'f' anytime to toggle NET's rich inline translator notes on/off.")
+    return len(vs)
+
 
 if __name__ == "__main__":
     build_scholar_db()

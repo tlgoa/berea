@@ -18,13 +18,42 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--setup-tr",
         action="store_true",
-        help="Add Turkish Bible (Kutsal Kitap) into existing scholar.db without rebuilding LSB/lexicons.",
+        help="Add Turkish Bible (TurNTB with headings, footnotes & xrefs) into scholar.db.",
     )
     parser.add_argument(
         "--tr-file",
         metavar="PATH",
         default=None,
         help="Optional local JSON file to import with --setup-tr.",
+    )
+    parser.add_argument(
+        "--setup-net",
+        action="store_true",
+        help="Add NET Bible (NETfree with headings & 25k translator notes) into scholar.db.",
+    )
+    parser.add_argument(
+        "--add-trans",
+        metavar="CODE",
+        default=None,
+        help="Import a local translation file you own (e.g. NRSVUE) using --file.",
+    )
+    parser.add_argument(
+        "--file",
+        metavar="PATH",
+        default=None,
+        help="Path to OSIS .xml, SWORD .zip, USFM .zip, or JSON file for --add-trans.",
+    )
+    parser.add_argument(
+        "--lang",
+        metavar="LANG",
+        default="en",
+        help="Language code for --add-trans (en or tr, default: en).",
+    )
+    parser.add_argument(
+        "--name",
+        metavar="NAME",
+        default=None,
+        help="Display name for --add-trans.",
     )
     parser.add_argument(
         "--vault",
@@ -62,6 +91,23 @@ def _cli() -> None:
     if args.setup_tr:
         from .setup_data import install_turkish_bible
         install_turkish_bible(tr_file=args.tr_file)
+        return
+
+    if args.setup_net:
+        from .setup_data import install_net_bible
+        install_net_bible()
+        return
+
+    if args.add_trans:
+        if not args.file:
+            parser.error("--add-trans requires --file PATH (OSIS .xml, SWORD .zip, USFM .zip, or JSON).")
+        from .setup_data import install_custom_translation
+        install_custom_translation(
+            code=args.add_trans,
+            file_path=args.file,
+            name=args.name,
+            lang=args.lang,
+        )
         return
 
     try:

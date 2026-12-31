@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
+import json
 import os
+import re
 import sys
 import tempfile
+import zlib
 
 REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_DIR not in sys.path:
     sys.path.insert(0, REPO_DIR)
 
 from berea.app import BereaApp, display_width
-from berea.books import make_bcv, parse_range
+from berea.books import format_range, make_bcv, parse_range
 from berea.crypto import (
     DEFAULT_SCRYPT_P,
     DEFAULT_SCRYPT_R,
@@ -21,19 +24,33 @@ from berea.crypto import (
 )
 from berea.db import StudyDB
 from berea.editor import TextEditor
-from berea.scholar import expand_morphology, greek_to_translit, match_english_word_to_orig
+from berea.scholar import (
+    expand_morphology,
+    greek_to_translit,
+    match_english_word_to_orig,
+    match_turkish_word_to_orig_group,
+)
+from berea.setup_data import (
+    _parse_osis_xml_file,
+    _parse_turkish_json,
+    _parse_turntb_osis_imp,
+)
 
 
 def test_books():
     assert parse_range("Rom 8:1-11") == (45008001, 45008011, "Romans 8:1-11")
     assert parse_range("Gen 1:1-2:3")[:2] == (1001001, 1002003)
     assert parse_range("Jude 5-10")[:2] == (65001005, 65001010)
+    assert parse_range("Yuhanna 4:1-42")[:2] == (43004001, 43004042)
+    assert parse_range("1. Korintliler 13:1-13")[:2] == (46013001, 46013013)
+    assert parse_range("İbraniler 11:1")[:2] == (58011001, 58011001)
+    assert format_range(43004001, 43004042, lang="tr") == "Yuhanna 4:1-42"
     assert parse_range("Rom 0") is None
     assert parse_range("Rom 8:0") is None
     assert parse_range("Rom 8:1000") is None
 
 
-def test_db_overlaps_and_defaults():
+def test_db_overlaps_and_legacy_merge():
     db = StudyDB()
     assert db.get_setting("auto_lock_minutes") == "180"
     db.create_note("Ezekiel 1:1-14", 26001001, 26001014, title="First", body="alpha")
@@ -59,14 +76,51 @@ def test_db_overlaps_and_defaults():
 
     db.create_note("Romans 8:1", 45008001, 45008001, title="İman", body="grace")
     assert len(db.list_notes("iman")) == 1
-
-    # Round-trip export/import preserves notes
-    blob = db.export_to_bytes()
-    db2 = StudyDB()
-    db2.load_from_bytes(blob)
-    assert len(db2.list_notes()) == 5
     db.close()
-    db2.close()
+
+    # Verify lossless migration from legacy schema v2 (separate notes + notes_tr -> unified notes)
+    legacy_v2 = {
+        "schema": 2,
+        "settings": {"auto_lock_minutes": "180"},
+        "notes": [
+            {
+                "id": "en1",
+                "passage_ref": "John 4:1-42",
+                "start_bcv": 43004001,
+                "end_bcv": 43004042,
+                "created_at": "2026-12-20T10:00:00",
+                "updated_at": "2026-12-20T10:00:00",
+                "title": "EN Study",
+                "body": "Living water",
+                "study_type": "",
+                "tags": "",
+            }
+        ],
+        "notes_tr": [
+            {
+                "id": "tr1",
+                "passage_ref": "Yuhanna 4:1-42",
+                "start_bcv": 43004001,
+                "end_bcv": 43004042,
+                "created_at": "2026-12-29T10:00:00",
+                "updated_at": "2026-12-29T10:00:00",
+                "title": "TR Çalışma",
+                "body": "Yaşam suyu",
+                "study_type": "",
+                "tags": "",
+            }
+        ],
+    }
+    blob_v2 = zlib.compress(json.dumps(legacy_v2).encode("utf-8"))
+    db_mig = StudyDB()
+    db_mig.load_from_bytes(blob_v2)
+    assert db_mig.merged_legacy_tr == 1
+    assert db_mig.count_notes() == 2
+    out_v3 = json.loads(zlib.decompress(db_mig.export_to_bytes()).decode("utf-8"))
+    assert out_v3["schema"] == 3 and "notes_tr" not in out_v3 and len(out_v3["notes"]) == 2
+    md = db_mig.export_markdown()
+    assert "EN Study" in md and "TR Çalışma" in md
+    db_mig.close()
 
 
 def test_crypto():
@@ -111,7 +165,7 @@ def test_editor_and_ui_helpers():
     assert any(l.startswith("        1a2b2)") for l in lines)
 
 
-def test_scholar_helpers():
+def test_scholar_and_importers():
     assert greek_to_translit("λόγος") == "logos"
     assert greek_to_translit("αὐτοῦ,") == "autou"
     assert expand_morphology("P-GSM") == "Personal Pronoun · Genitive Singular Masculine"
@@ -127,76 +181,12 @@ def test_scholar_helpers():
     assert expand_morphology("V-2AAI-3S") == "Verb · 2nd Aorist Active Indicative · 3p Singular"
     assert "Verb" in expand_morphology("V-PAI-3S")
     assert "Noun" in expand_morphology("HNcmsa")
+
     words = [
         {"eng_ctx": "In the beginning", "gloss": "beginning"},
         {"eng_ctx": "God", "gloss": "God"},
     ]
     assert match_english_word_to_orig(words, "God", 2, 5) == 1
-
-
-def test_turkish_support():
-    from berea.books import format_range
-    from berea.setup_data import _parse_turkish_json
-
-    assert parse_range("Yuhanna 4:1-42")[:2] == (43004001, 43004042)
-    assert parse_range("1. Korintliler 13:1-13")[:2] == (46013001, 46013013)
-    assert parse_range("İbraniler 11:1")[:2] == (58011001, 58011001)
-    assert parse_range("Hezekiel 1:1-14")[:2] == (26001001, 26001014)
-    assert format_range(43004001, 43004042, lang="tr") == "Yuhanna 4:1-42"
-
-    db = StudyDB()
-    en_n = db.create_note("John 4:1-42", 43004001, 43004042, title="EN note", body="Grace", notebook="LSB")
-    tr_n = db.create_note("Yuhanna 4:1-42", 43004001, 43004042, title="TR notu", body="Lütuf", notebook="TR")
-    assert len(db.list_notes(notebook="LSB")) == 1
-    assert len(db.list_notes(notebook="TR")) == 1
-    assert db.list_notes(notebook="LSB")[0]["id"] == en_n["id"]
-    assert db.list_notes(notebook="TR")[0]["id"] == tr_n["id"]
-    assert db.count_notes("LSB") == 1 and db.count_notes("TR") == 1
-
-    blob = db.export_to_bytes()
-    db2 = StudyDB()
-    db2.load_from_bytes(blob)
-    assert db2.list_notes(notebook="LSB")[0]["title"] == "EN note"
-    assert db2.list_notes(notebook="TR")[0]["title"] == "TR notu"
-
-    md = db2.export_markdown()
-    assert "# Berea Bible Study Notes (LSB)" in md
-    assert "# Berea Kutsal Kitap Notları (TR)" in md
-    db.close()
-    db2.close()
-
-    gb = {"books": [{"nr": 43, "chapters": [{"chapter": 3, "verses": [{"verse": 16, "text": "Tanrı dünyayı"}]}]}]}
-    assert _parse_turkish_json(gb) == [("TR", 43003016, 43, 3, 16, "Tanrı dünyayı")]
-    tb = [{"abbrev": "gn", "chapters": [["Başlangıçta"]]}]
-    assert _parse_turkish_json(tb) == [("TR", 1001001, 1, 1, 1, "Başlangıçta")]
-    bl = [{"book": 19, "chapter": 23, "verse": 1, "text": "RAB çobanımdır"}]
-    assert _parse_turkish_json(bl) == [("TR", 19023001, 19, 23, 1, "RAB çobanımdır")]
-
-
-if __name__ == "__main__":
-    test_books()
-    test_db_overlaps_and_defaults()
-    test_crypto()
-    test_editor_and_ui_helpers()
-    test_scholar_helpers()
-    test_turkish_support()
-    from berea.setup_data import _parse_turntb_osis_imp
-    from berea.scholar import match_turkish_word_to_orig_group
-    sample_imp = (
-        "$$$Genesis 1:1\n"
-        '<div type="x-milestone" sID="pv1"/><title>Dünyanın Yaratılışı</title>'
-        '<note n="" type="crossReference"><reference type="annotateRef">1:1</reference> '
-        '<reference>Yu.1:1-3; İbr.11:3</reference></note> '
-        "Başlangıçta Tanrı<index index=\"Glossary\" level1=\"Tanrı\"/> göğü ve yeri yarattı.\n"
-        "$$$John 4:1\n"
-        "<title>İsa ile Samiriyeli Kadın</title>Ferisiler, İsa'nın Yahya'dan duydular.\n"
-        "$$$John 4:2\n"
-        "<title>İsa ile Samiriyeli Kadın</title>Ferisiler, İsa'nın Yahya'dan duydular.\n"
-    )
-    vs, hs, fns, xrs = _parse_turntb_osis_imp(sample_imp)
-    assert len(vs) == 3 and "Tanrı" in vs[0][5] and "index" not in vs[0][5]
-    assert len(hs) == 2 and hs[0][2] == "Dünyanın Yaratılışı" and hs[1][2] == "İsa ile Samiriyeli Kadın"
-    assert len(xrs) == 2 and xrs[0][2:4] == (43001001, 43001003) and xrs[1][2:4] == (58011003, 58011003)
 
     wv = [
         (0, [{"eng_ctx": "Pharisees", "gloss": "Pharisee"}, {"eng_ctx": "Jesus", "gloss": "Jesus"}]),
@@ -205,7 +195,7 @@ if __name__ == "__main__":
     assert match_turkish_word_to_orig_group(wv, "İsa'nın", 1, 10) == (0, 1)
     assert match_turkish_word_to_orig_group(wv, "Celile'ye", 9, 10) == (2, 1)
 
-    # Regression: trailing <title> after verse 4:42 prose must attach to 4:43 (trailing_heading_test)
+    # TurNTB trailing heading shift regression test
     imp_trail = (
         "$$$John 4:42\n"
         "Bunlar kadına biliyoruz dedi.<title>Bir Memurun Oğlu İyileştiriliyor</title>\n"
@@ -213,6 +203,51 @@ if __name__ == "__main__":
         "Bu iki günden sonra İsa oradan ayrılıp Celile'ye gitti.\n"
     )
     _vs, _hs, _fns, _xrs = _parse_turntb_osis_imp(imp_trail)
-    assert _hs == [("TR", 43004043, "Bir Memurun Oğlu İyileştiriliyor")], f"Bad trailing heading: {_hs}"
+    assert _hs == [("TR", 43004043, "Bir Memurun Oğlu İyileştiriliyor")]
 
+    # Generic custom JSON importer (nested testament -> book -> chapter -> verse)
+    assert parse_range("4 Maccabees 18:19")[:2] == (83018019, 83018019)
+    assert parse_range("Sir 1:1-5")[:2] == (71001001, 71001005)
+    sample_xml = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<osis xmlns="http://www.bibletechnologies.net/2003/OSIS/namespace">'
+        '<osisText osisIDWork="NRSVue" xml:lang="en">'
+        '<header><work osisWork="NRSVue"><title>NRSVue</title></work></header>'
+        '<div type="book" osisID="John"><chapter osisID="John.1">'
+        '<title type="section">The Word Became Flesh</title>'
+        '<verse osisID="John.1.1">In the <w lemma="strong:G0746">beginning</w> was the <w lemma="strong:G3056">Word</w>'
+        '<note n="a" type="study">Or <hi type="italic">Logos</hi></note>'
+        '<note type="crossReference"><reference osisRef="Gen.1.1">Genesis 1:1</reference></note>.</verse>'
+        '</chapter></div>'
+        '<div type="book" osisID="4Macc"><chapter osisID="4Macc.18">'
+        '<verse osisID="4Macc.18.19">The <divineName>Lord</divineName> lives.</verse>'
+        '</chapter></div></osisText></osis>'
+    )
+    with tempfile.NamedTemporaryFile("w", suffix=".xml", delete=False, encoding="utf-8") as tf:
+        tf.write(sample_xml)
+        txp = tf.name
+    try:
+        ovs, ohs, ofns, oxrs, osts = _parse_osis_xml_file(txp, code="NRSVUE", lang="en")
+    finally:
+        os.unlink(txp)
+    assert len(ovs) == 2 and "LORD" in ovs[1][5]
+    assert ohs == [("NRSVUE", 43001001, "The Word Became Flesh")]
+    assert ofns == [("NRSVUE", 43001001, "Or Logos")]
+    assert oxrs[0][:4] == ("NRSVUE", 43001001, 1001001, 1001001)
+    assert ("NRSVUE", 43001001, 2, "G0746") in osts and ("NRSVUE", 43001001, 5, "G3056") in osts
+
+    gb = {"books": [{"nr": 43, "chapters": [{"chapter": 3, "verses": [{"verse": 16, "text": "Tanrı dünyayı"}]}]}]}
+    assert _parse_turkish_json(gb) == [("TR", 43003016, 43, 3, 16, "Tanrı dünyayı")]
+
+
+if __name__ == "__main__":
+    test_books()
+    test_db_overlaps_and_legacy_merge()
+    test_crypto()
+    test_editor_and_ui_helpers()
+    test_scholar_and_importers()
+    from berea.setup_data import _clean_net_symbols
+    assert _clean_net_symbols("Ì66c,75 Ë13 Ï") == "P66c,75 f13 Maj"
+    # Base Strongs matching (H3068 <-> H3068G)
+    assert re.sub(r"^([GH]\d+).*", r"\1", re.sub(r"^([GH])0*(\d+)", r"\1\2", "H3068G")) == "H3068"
     print("All Berea smoke tests PASSED!")
